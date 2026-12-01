@@ -86,6 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     qc.add_argument("-r", "--reference", help="Referentie-FASTA (optioneel, .gz mag) om het GC-percentage te bepalen")
     qc.add_argument("--list-species", action="store_true", help="Toon de soorten op qc.watch en stop")
+    p.add_argument(
+        "--no-igv",
+        action="store_true",
+        help="Laat de genoomviewer (IGV) weg, bv. als de ontvanger de BAM niet heeft; "
+        "het rapport is dan ~1,5 MB kleiner",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
 
@@ -216,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         result = pipeline.run_analysis(config_from_args(args), on_progress=print_progress)
         if args.tsv_prefix:
             tsv.write_tsv_files(args.tsv_prefix, result)
-        data = report.build_report_data(result)
+        data = report.build_report_data(result, igv=not args.no_igv)
         output_path = args.output or report.default_output_path(args.bam)
         report.write_report(output_path, data)
     except BamalyzeError as exc:
