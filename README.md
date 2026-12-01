@@ -4,9 +4,9 @@ Maak een interactief **depth & coverage-rapport (HTML)** van een BAM-bestand en 
 
 Het rapport is één los HTML-bestand dat offline werkt. Er staan in:
 
-- **kerncijfers**: gemiddelde en mediane depth, percentage basen ≥1×, ≥10×, ≥20× en ≥30×, uniformiteit en het aantal gemapte reads
+- **kerncijfers**: gemiddelde en mediane depth, geanalyseerde basen en het aantal gemapte reads
 - **coverage-breedte**: percentage basen met minstens X depth
-- **depth-verdeling**: histogram, met of zonder 0×-posities
+- **depth-verdeling**: histogram (0× wordt weggelaten, met een notitie, als 30% of meer van de basen 0× is)
 - **depth langs het contig**: profiel per contig, met contig-keuze en pieken afkappen
 - **gemiddelde depth per contig**: klik op een balk om het profiel te openen
 - **tabel per contig** die je kunt sorteren

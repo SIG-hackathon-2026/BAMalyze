@@ -188,8 +188,8 @@ a { color: var(--series); }
   <section class="card">
     <h2>Depth-verdeling</h2>
     <p class="desc">Aandeel van de <span class="scope"></span> per depth.</p>
-    <div class="controls"><label><input type="checkbox" id="histZero"> 0× meetellen</label></div>
     <div class="chart" id="histChart"></div>
+    <p class="note" id="histNote" hidden></p>
   </section>
 </div>
 
@@ -446,11 +446,8 @@ function tile(k, v, small) {
   if (small) { const s = document.createElement("div"); s.className = "s"; s.textContent = small; d.appendChild(s); }
   tiles.appendChild(d);
 }
-tile("Gemiddelde depth", nf(S.mean, 1) + "×", "SD " + nf(S.sd, 1));
+tile("Gemiddelde depth", nf(S.mean, 1) + "×");
 tile("Mediane depth", nf(S.median) + "×");
-const shownT = T.filter(t => [1, 10, 20, 30].includes(t));
-for (const t of (shownT.length ? shownT : T.slice(0, 4))) tile(`Coverage ≥ ${t}×`, pf(S.pct_ge[T.indexOf(t)]));
-tile("Uniformiteit", pf(S.uniformity), "basen ≥ 0,2× gemiddelde");
 tile(M.mode === "bed" ? "Doelregio" : "Geanalyseerd", bp(S.bases), `${nf(S.n_contigs)} contig${S.n_contigs === 1 ? "" : "s"}`);
 tile("Gemapte reads", nf(S.mapped_reads), S.unmapped_reads ? `+ ${nf(S.unmapped_reads)} unmapped` : "");
 
@@ -482,10 +479,15 @@ function drawCum() {
   });
 }
 
-const zeroBox = document.getElementById("histZero");
-zeroBox.checked = total > 0 && H[0] / total < 0.3;
+// 0× telt mee, behalve als het zo vaak voorkomt (≥ 30%) dat de rest van het histogram wegvalt.
+const withZero = total > 0 && H[0] / total < 0.3;
+if (!withZero && total > 0) {
+  const note = document.getElementById("histNote");
+  note.hidden = false;
+  note.textContent = `0× is niet getoond: ${pf(100 * H[0] / total)} van de ${scopeWord} heeft geen reads. ` +
+    "De percentages zijn t.o.v. de basen met ≥ 1×.";
+}
 function drawHist() {
-  const withZero = zeroBox.checked;
   const start = withZero ? 0 : 1;
   const span = xCap - start + 1;
   const w = Math.max(1, Math.ceil(span / 120));
@@ -507,7 +509,6 @@ function drawHist() {
     tip: i => [pf(ys[i]), `${lab[i]} · ${nf(cnt[i])} basen`]
   });
 }
-zeroBox.addEventListener("change", drawHist);
 
 // ---- Depth langs contig ----------------------------------------------------
 const sel = document.getElementById("trackSel"), clipBox = document.getElementById("trackClip");
@@ -906,11 +907,9 @@ if (D.igv) {
 const meta = document.getElementById("meta");
 const metaRows = [
   ["BAM", M.bam], ["Index", M.index], ...(M.bed ? [["BED", M.bed]] : []),
-  ["Sorteervolgorde", M.sort_order],
   ["Contigs", `${nf(S.n_contigs)} geanalyseerd van ${nf(M.n_contigs_header)} in header`],
   ["Read-filters", `MAPQ ≥ ${M.min_mapq}; uitgesloten flags ${M.exclude_flags} (${M.exclude_names.join(", ") || "geen"})`],
   ["Depth-definitie", "Aantal reads waarvan een aligned base (CIGAR M/=/X) de positie dekt; deleties en introns (D/N) tellen niet mee, zoals samtools depth."],
-  ["Uniformiteit", "Percentage basen met depth ≥ 0,2 × de gemiddelde depth."],
   ["Maximale depth", `${nf(S.max)}× (histogram samengevoegd boven ${nf(M.max_depth)}×)`],
   ...(D.qc ? [["qc.watch", `${D.qc.species} · ${D.qc.scheme} · ${D.qc.data_url || "lokale bestanden (--qc-dir)"}`]] : []),
   ["N50 / N90", "Lengte waarbij de contigs (of reads) van die lengte en langer samen 50% / 90% van alle basen bevatten. L50/L90: het aantal contigs dat daarvoor nodig is."],
