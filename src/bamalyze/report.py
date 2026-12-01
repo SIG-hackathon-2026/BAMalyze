@@ -2,10 +2,11 @@
 
 The page layout, styling and charts live in ``templates/report.html``. Python only
 injects a JSON payload (built by :func:`build_report_data`), the page title and the
-bundled igv.js (``vendor/igv.min.js``, MIT) for the genome viewer, so the report
-stays a single offline file.
+bundled igv.js (``vendor/igv.min.js``, MIT) for the genome viewer and the logo
+(``assets/logo.png``), so the report stays a single offline file.
 """
 
+import base64
 import datetime
 import html
 import json
@@ -114,6 +115,13 @@ def load_igv_js() -> str:
     return js.replace("</script", "<\\/script")
 
 
+@cache
+def load_logo() -> str:
+    """The BAMalyze logo as a ``data:`` URI, so the report needs no separate image file."""
+    png = files("bamalyze").joinpath("assets/logo.png").read_bytes()
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
 def render_html(data: dict[str, Any]) -> str:
     """Render the report: embed *data* as JSON and set the page title.
 
@@ -126,9 +134,10 @@ def render_html(data: dict[str, Any]) -> str:
         "__TITLE__": html.escape(data["meta"]["title"]),
         "__DATA__": payload,
         "__IGV_JS__": load_igv_js() if data["igv"] else "",
+        "__LOGO__": load_logo(),
     }
     # One pass, so text inserted for one placeholder is never scanned for another.
-    return re.sub(r"__(?:TITLE|DATA|IGV_JS)__", lambda m: values[m.group(0)], load_template())
+    return re.sub(r"__(?:TITLE|DATA|IGV_JS|LOGO)__", lambda m: values[m.group(0)], load_template())
 
 
 def write_report(path: str, data: dict[str, Any]) -> None:

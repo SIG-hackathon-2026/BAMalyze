@@ -36,6 +36,7 @@ def test_template_has_placeholders():
     template = load_template()
     assert template.count("__DATA__") == 1 and template.count("__TITLE__") == 1
     assert template.count("__IGV_JS__") == 1
+    assert template.count("__LOGO__") == 1
 
 
 def test_render_html_inlines_igv_and_fills_every_placeholder(result):
@@ -46,6 +47,7 @@ def test_render_html_inlines_igv_and_fills_every_placeholder(result):
     assert len(igv_js) > 1_000_000 and "</script" not in igv_js
     assert f"<script>{igv_js}</script>" in page  # igv.js is inlined in full ...
     assert 'src="http' not in page  # ... and nothing is loaded from a CDN
+    assert '<img class="logo" src="data:image/png;base64,' in page  # the logo is embedded too
     assert "<title>__DATA__ __IGV_JS__</title>" in page
     assert embedded_data(page)["meta"]["title"] == "__DATA__ __IGV_JS__"
     assert embedded_data(page)["igv"] == {"bam": "small.bam", "index": "small.bam.bai"}

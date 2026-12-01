@@ -154,6 +154,7 @@ De code staat in het pakket `src/bamalyze/`. Elke module heeft één taak:
 | `templates/report.html` | Opmaak en grafieken van het rapport (HTML, CSS en JavaScript) |
 | `tsv.py` | TSV-exports (`--tsv-prefix`) |
 | `vendor/igv.min.js` | igv.js 3.8.10 (MIT, zie `vendor/IGV-LICENSE`), wordt in het rapport ingebouwd |
+| `assets/logo.png` | Logo linksboven in het rapport (verkleinde versie, wordt ingebouwd) |
 
 `bam_depth_report.py` in de hoofdmap start dezelfde CLI, zodat bestaande opdrachten blijven werken.
 

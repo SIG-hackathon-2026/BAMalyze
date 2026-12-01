@@ -49,6 +49,9 @@
 body { margin: 0; background: var(--page); color: var(--ink);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 1180px; margin: 0 auto; padding: 28px 16px 48px; }
+header { display: flex; gap: 16px; align-items: center; }
+header .logo { height: 56px; width: auto; flex: none; border-radius: 8px; }
+header .titles { min-width: 0; }
 header h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; overflow-wrap: anywhere; }
 header .sub { color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 22px 0; }
@@ -144,8 +147,11 @@ a { color: var(--series); }
 <body>
 <main>
 <header>
-  <h1 id="title"></h1>
-  <div class="sub" id="subtitle"></div>
+  <img class="logo" src="__LOGO__" alt="BAMalyze">
+  <div class="titles">
+    <h1 id="title"></h1>
+    <div class="sub" id="subtitle"></div>
+  </div>
 </header>
 
 <div class="controls scopebar" id="scopeBar" hidden>
