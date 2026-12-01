@@ -37,6 +37,42 @@ def test_no_igv_flag():
     assert cli.parse_args(["x.bam", "--no-igv"]).no_igv is True
 
 
+def test_igv_max_mb_option():
+    assert cli.parse_args(["x.bam"]).igv_max_mb == 25.0
+    assert cli.parse_args(["x.bam", "--igv-max-mb", "0"]).igv_max_mb == 0
+
+
+def test_igv_max_mb_must_not_be_negative(capsys):
+    with pytest.raises(SystemExit):
+        cli.parse_args(["x.bam", "--igv-max-mb", "-1"])
+    assert "--igv-max-mb mag niet negatief zijn" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra", "embedded", "note"),
+    [
+        ([], True, None),
+        (["--igv-max-mb", "0"], False, None),
+        (["--igv-max-mb", "0.0001"], False, "groter dan 0.0001 MB"),
+        (["--no-igv"], None, None),
+    ],
+)
+def test_main_embeds_alignments_for_the_viewer(small_bam, tmp_path, capsys, extra, embedded, note):
+    out = tmp_path / "r.html"
+    assert cli.main([str(small_bam), "-o", str(out), *extra]) == 0
+    igv = json.loads(re.search(r'id="data">(.*?)</script>', out.read_text(encoding="utf-8"), re.S).group(1))["igv"]
+    err = capsys.readouterr().err
+    if embedded is None:
+        assert igv is None
+        return
+    assert (igv["embedded"] is not None) == embedded
+    if embedded:
+        assert igv["embedded"]["reads"] == 4
+        assert "Genoomviewer: 4 reads ingebouwd" in err
+    if note:
+        assert note in igv["note"] and note in err
+
+
 def test_list_species_does_not_need_a_bam():
     assert cli.parse_args(["--list-species"]).list_species
 

@@ -12,7 +12,7 @@ import urllib.error
 from typing import Any
 
 try:
-    from bamalyze import __version__, pipeline, qcwatch, report, tsv
+    from bamalyze import __version__, igv, pipeline, qcwatch, report, tsv
     from bamalyze.bam import default_exclude_flags
 except ModuleNotFoundError as exc:  # pragma: no cover - depends on the environment
     if exc.name in ("pysam", "numpy"):
@@ -23,6 +23,7 @@ from bamalyze.errors import BamalyzeError
 logger = logging.getLogger("bamalyze")
 
 MIN_BINS = 10
+DEFAULT_IGV_MAX_MB = 25.0
 MIN_WINDOW = 10_000
 
 
@@ -92,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Laat de genoomviewer (IGV) weg, bv. als de ontvanger de BAM niet heeft; "
         "het rapport is dan ~1,5 MB kleiner",
     )
+    p.add_argument(
+        "--igv-max-mb",
+        type=float,
+        default=DEFAULT_IGV_MAX_MB,
+        help="Bouw de alignments (zonder sequenties) in het rapport in, zodat de genoomviewer direct reads toont, "
+        "zolang dat niet groter wordt dan dit aantal MB; anders of bij 0 sleep je de BAM zelf in de viewer",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
 
@@ -122,6 +130,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error(f"--bins moet minstens {MIN_BINS} zijn")
     if args.window < MIN_WINDOW:
         parser.error(f"--window moet minstens {MIN_WINDOW} zijn")
+    if args.igv_max_mb < 0:
+        parser.error("--igv-max-mb mag niet negatief zijn")
     return args
 
 
@@ -158,6 +168,31 @@ def configure_logging() -> None:
         logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False
+
+
+def viewer_alignments(
+    args: argparse.Namespace, result: pipeline.AnalysisResult
+) -> tuple[igv.ViewerAlignments | None, str | None]:
+    """Build the alignments embedded in the genome viewer, within the ``--igv-max-mb`` limit.
+
+    Returns:
+        The alignments (or ``None``) and, when nothing is embedded, a note for the viewer.
+    """
+    if args.no_igv or args.igv_max_mb == 0:
+        return None, None
+    limit = args.igv_max_mb
+    config = result.config
+    alignments = igv.build_viewer_alignments(
+        config.bam, result.index_path, result.contigs, config.exclude_flags, config.min_mapq, int(limit * 1e6)
+    )
+    if alignments is None:
+        note = f"De alignments zijn groter dan {limit:g} MB en zitten daarom niet in dit rapport (zie --igv-max-mb)."
+        logger.info("Genoomviewer: %s", note)
+        return None, note
+    logger.info(
+        "Genoomviewer: %s reads ingebouwd (%.1f MB, zonder sequenties)", f"{alignments.reads:,}", alignments.size / 1e6
+    )
+    return alignments, None
 
 
 def print_progress(done: int, total: int, pct: float, contig: str) -> None:
@@ -222,7 +257,10 @@ def main(argv: list[str] | None = None) -> int:
         result = pipeline.run_analysis(config_from_args(args), on_progress=print_progress)
         if args.tsv_prefix:
             tsv.write_tsv_files(args.tsv_prefix, result)
-        data = report.build_report_data(result, igv=not args.no_igv)
+        alignments, alignments_note = viewer_alignments(args, result)
+        data = report.build_report_data(
+            result, igv=not args.no_igv, alignments=alignments, alignments_note=alignments_note
+        )
         output_path = args.output or report.default_output_path(args.bam)
         report.write_report(output_path, data)
     except BamalyzeError as exc:

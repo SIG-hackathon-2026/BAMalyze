@@ -11,11 +11,12 @@ The package is organised by responsibility:
 * :mod:`bamalyze.reference` – reference FASTA helpers (GC content).
 * :mod:`bamalyze.qcwatch` – species thresholds from qc.watch / QualiBact.
 * :mod:`bamalyze.visualization` – chart data preparation for the report.
+* :mod:`bamalyze.igv` – slimmed-down alignments embedded for the genome viewer.
 * :mod:`bamalyze.report` – HTML report assembly and rendering.
 * :mod:`bamalyze.tsv` – tab-separated exports.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = ["__version__", "main"]
 

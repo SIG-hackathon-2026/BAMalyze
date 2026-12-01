@@ -49,11 +49,14 @@ docker run --rm bamalyze --help
 
 Het rapport bevat een ingebouwde IGV-viewer (igv.js) om de reads zelf te bekijken. Klik in *Depth langs het contig* op een positie, of op een regio in de BED-tabel, en de viewer springt erheen.
 
-Het rapport blijft één los HTML-bestand. Een browser mag vanaf schijf niet zelf andere bestanden openen, dus **sleep je de `.bam` en de index (`.bai`/`.csi`) samen op de kaart *Genoomviewer*** (of kies ze met de knop). igv.js leest daarna alleen de stukken van de BAM die in beeld zijn; er wordt niets geüpload.
+**De reads zitten in het rapport zelf.** BAMalyze bouwt een afgeslankte kopie van de BAM in: van elke read die door de read-filters komt alleen de positie, CIGAR, flags, MAPQ en naam, zonder sequenties, basekwaliteiten en tags. De viewer toont de reads dus direct bij openen, en je kunt inzoomen tot op de base. De coverage in IGV is gelijk aan de depth in het rapport. Basen en mismatches zie je niet, want de viewer heeft geen referentiesequentie (alleen contignamen en -lengtes). Voor een bacterieel genoom kost dit een paar MB; het *E. coli*-voorbeeld (60.765 long reads, 54×) wordt een rapport van 7,7 MB.
 
-Delen kan zonder server: stuur het HTML-bestand samen met de `.bam` en de index. De ontvanger opent het rapport en sleept de BAM en index op de kaart.
+Het rapport blijft één los HTML-bestand en werkt offline; delen kan door alleen het HTML-bestand te sturen.
 
-Heeft de ontvanger de BAM niet, of wil je de viewer niet, gebruik dan `--no-igv`. Het rapport bevat dan geen genoomviewer (ook geen lege kaart) en is ongeveer 1,5 MB kleiner.
+Grote datasets (bijvoorbeeld een menselijk genoom) worden niet ingebouwd zodra de afgeslankte BAM groter wordt dan `--igv-max-mb` (standaard 25 MB). Sleep dan de `.bam` en de index (`.bai`/`.csi`) samen op de kaart *Genoomviewer*, of kies ze met de knop. igv.js leest alleen de stukken die in beeld zijn; er wordt niets geüpload. Dat kan ook altijd om een andere BAM te bekijken.
+
+- `--igv-max-mb 0`: geen reads inbouwen; de viewer blijft, en je sleept de BAM erin.
+- `--no-igv`: helemaal geen genoomviewer (ook geen lege kaart); het rapport is dan ongeveer 1,5 MB kleiner, plus de ingebouwde reads.
 
 ## Vergelijking met qc.watch
 
@@ -132,6 +135,7 @@ bamalyze sample.bam -o sample.coverage.html
 | `--qc-dir` | Map met lokaal opgeslagen qc.watch-CSV's (offline) | – |
 | `--list-species` | Toon de soorten op qc.watch en stop | – |
 | `--no-igv` | Laat de genoomviewer (IGV) weg; rapport ~1,5 MB kleiner | aan |
+| `--igv-max-mb` | Bouw de reads (zonder sequenties) in voor de genoomviewer, tot dit aantal MB; `0` = niet inbouwen | 25 |
 
 Met `--tsv-prefix` worden ook `<prefix>.summary.tsv` (assemblage- en read-statistieken) en `<prefix>.qcwatch.tsv` geschreven.
 
@@ -153,6 +157,7 @@ De code staat in het pakket `src/bamalyze/`. Elke module heeft één taak:
 | `report.py` | De JSON voor het rapport opbouwen en de HTML schrijven |
 | `templates/report.html` | Opmaak en grafieken van het rapport (HTML, CSS en JavaScript) |
 | `tsv.py` | TSV-exports (`--tsv-prefix`) |
+| `igv.py` | Afgeslankte BAM (zonder sequenties) bouwen om in de genoomviewer in te bouwen |
 | `vendor/igv.min.js` | igv.js 3.8.10 (MIT, zie `vendor/IGV-LICENSE`), wordt in het rapport ingebouwd |
 
 `bam_depth_report.py` in de hoofdmap start dezelfde CLI, zodat bestaande opdrachten blijven werken.

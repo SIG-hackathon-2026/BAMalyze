@@ -202,7 +202,7 @@ a { color: var(--series); }
 
 <section class="card" id="igvCard" hidden>
   <h2>Genoomviewer (IGV)</h2>
-  <p class="desc">De reads zelf bekijken: sleep de BAM en de index samen op deze kaart, of kies ze met de knop. IGV toont reads vanaf ongeveer 30 kb ingezoomd.</p>
+  <p class="desc" id="igvDesc">De reads zelf bekijken: sleep de BAM en de index samen op deze kaart, of kies ze met de knop. IGV toont reads vanaf ongeveer 30 kb ingezoomd.</p>
   <div class="controls">
     <label>BAM + index <input type="file" id="igvFiles" multiple accept=".bam,.bai,.csi"></label>
   </div>
@@ -760,8 +760,9 @@ if (D.qc || D.qc_error) {
 
 // ---- Genoomviewer (IGV) -----------------------------------------------------------
 // De referentie zijn de contignamen en -lengtes uit de BAM-header (geen FASTA nodig).
-// Een pagina vanaf schijf mag de BAM niet zelf openen: de gebruiker sleept of kiest
-// de BAM en index, en igv.js leest daar alleen de stukken uit die in beeld zijn.
+// Meestal zit een afgeslankte BAM (zonder sequenties) in het rapport (D.igv.embedded)
+// en verschijnen de reads direct. Anders, of voor een andere BAM, sleept of kiest de
+// gebruiker de BAM en index: een pagina vanaf schijf mag die niet zelf openen.
 // Met --no-igv is D.igv null: geen kaart, geen igv.js en geen klik-naar-IGV.
 let igvGoTo = () => {};
 if (D.igv) {
@@ -771,6 +772,7 @@ if (D.igv) {
   const first = D.contigs[0];
   const igvReady = window.igv && first
     ? igv.createBrowser(document.getElementById("igvHost"), {
+        loadDefaultGenomes: false,  // anders haalt igv.js genoomlijsten op van igv.org: het rapport blijft offline
         reference: {
           id: "bam-header", name: "BAM-header", format: "chromsizes",
           // igv.js 3.8 leest chromsizes niet uit een data:-URL; een File werkt wel.
@@ -795,10 +797,7 @@ if (D.igv) {
     }).catch(() => {});
   };
   let igvTrack = null;
-  function loadAlignments(files) {
-    const fs = [...files];
-    const bam = fs.find(f => /\.bam$/i.test(f.name)), idx = fs.find(f => /\.(bai|csi)$/i.test(f.name));
-    if (!bam || !idx) { igvNote.textContent = `Kies zowel het BAM-bestand als de index (${IG.bam} en ${IG.index}).`; return; }
+  function showAlignments(bam, idx, doneText) {
     igvNote.textContent = `Alignments laden uit ${bam.name}…`;
     igvReady
       .then(b => {
@@ -806,10 +805,28 @@ if (D.igv) {
         igvTrack = bam.name;
         return b.loadTrack({type: "alignment", format: "bam", name: bam.name, url: bam, indexURL: idx});
       })
-      .then(() => { igvNote.textContent = `Alignments uit ${bam.name}.`; })
+      .then(() => { igvNote.textContent = doneText; })
       .catch(e => { igvNote.textContent = `Kon de alignments niet laden: ${e.message || e}`; });
   }
-  igvNote.textContent = `Sleep ${IG.bam} en ${IG.index} samen hierheen, of kies ze met de knop.`;
+  function loadAlignments(files) {
+    const fs = [...files];
+    const bam = fs.find(f => /\.bam$/i.test(f.name)), idx = fs.find(f => /\.(bai|csi)$/i.test(f.name));
+    if (!bam || !idx) { igvNote.textContent = `Kies zowel het BAM-bestand als de index (${IG.bam} en ${IG.index}).`; return; }
+    showAlignments(bam, idx, `Alignments uit ${bam.name}.`);
+  }
+  const base64File = (b64, name) => new File([Uint8Array.from(atob(b64), ch => ch.charCodeAt(0))], name);
+  if (IG.embedded) {
+    const E = IG.embedded;
+    document.getElementById("igvDesc").textContent =
+      "De reads zelf bekijken. De alignments zitten in dit rapport: zoom in met de zoekbalk of de schuif, of klik in " +
+      "Depth langs het contig. IGV toont reads vanaf ongeveer 30 kb ingezoomd.";
+    showAlignments(base64File(E.bam, IG.bam), base64File(E.index, `${IG.bam}.${E.index_format}`),
+      `${nf(E.reads)} reads uit ${IG.bam}, ingebouwd in dit rapport (${nf(E.bytes / 1e6, 1)} MB), zonder sequenties en ` +
+      "basekwaliteiten: de viewer heeft geen referentiesequentie om ze mee te vergelijken. " +
+      "Je kunt hier ook een andere BAM met index op slepen.");
+  } else {
+    igvNote.textContent = (IG.note ? IG.note + " " : "") + `Sleep ${IG.bam} en ${IG.index} samen hierheen, of kies ze met de knop.`;
+  }
   document.getElementById("igvFiles").addEventListener("change", ev => loadAlignments(ev.target.files));
 
   // Slepen en neerzetten op de kaart; elders op de pagina niets doen (de browser zou de BAM openen).
@@ -837,7 +854,9 @@ const metaRows = [
   ["Maximale depth", `${nf(S.max)}× (histogram samengevoegd boven ${nf(M.max_depth)}×)`],
   ...(D.qc ? [["qc.watch", `${D.qc.species} · ${D.qc.scheme} · ${D.qc.data_url || "lokale bestanden (--qc-dir)"}`]] : []),
   ["N50 / N90", "Lengte waarbij de contigs (of reads) van die lengte en langer samen 50% / 90% van alle basen bevatten. L50/L90: het aantal contigs dat daarvoor nodig is."],
-  ...(D.igv ? [["Genoomviewer", "igv.js 3.8.10 (MIT), ingebouwd in dit rapport. Referentie: contigs uit de BAM-header."]] : []),
+  ...(D.igv ? [["Genoomviewer", "igv.js 3.8.10 (MIT), ingebouwd in dit rapport. Referentie: contigs uit de BAM-header." +
+    (D.igv.embedded ? ` Ingebouwde alignments: ${nf(D.igv.embedded.reads)} reads met dezelfde read-filters als de depth; ` +
+      "sequenties, basekwaliteiten en tags zijn weggelaten." : "")]] : []),
   ["Rekentijd", `${nf(M.runtime_s, 1)} s · BAMalyze v${M.version}`],
 ];
 for (const [k, v] of metaRows) {

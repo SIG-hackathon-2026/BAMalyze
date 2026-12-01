@@ -48,7 +48,7 @@ def test_render_html_inlines_igv_and_fills_every_placeholder(result):
     assert 'src="http' not in page  # ... and nothing is loaded from a CDN
     assert "<title>__DATA__ __IGV_JS__</title>" in page
     assert embedded_data(page)["meta"]["title"] == "__DATA__ __IGV_JS__"
-    assert embedded_data(page)["igv"] == {"bam": "small.bam", "index": "small.bam.bai"}
+    assert embedded_data(page)["igv"] == {"bam": "small.bam", "index": "small.bam.bai", "embedded": None, "note": None}
 
 
 def test_report_without_igv_has_no_viewer(result):
@@ -111,3 +111,26 @@ def test_write_tsv_files(result, tmp_path):
     assert contigs[1].startswith("chr1\t100\t100\t5\t0.4\t")
     summary = dict(line.split("\t") for line in (tmp_path / "s.summary.tsv").read_text().splitlines()[1:])
     assert summary["assembly_size"] == "150" and summary["reads_n"] == "3"
+
+
+def test_report_with_embedded_alignments(result, small_bam):
+    import base64
+
+    from bamalyze.igv import build_viewer_alignments
+
+    alignments = build_viewer_alignments(str(small_bam), str(small_bam) + ".bai", ["chr1"], 0x704, 0, 10_000_000)
+    data = build_report_data(result, alignments=alignments)
+    embedded = embedded_data(render_html(data))["igv"]["embedded"]
+    assert base64.b64decode(embedded["bam"]) == alignments.bam
+    assert base64.b64decode(embedded["index"]) == alignments.index
+    assert embedded["reads"] == 4 and embedded["index_format"] == "bai" and embedded["bytes"] == alignments.size
+
+
+def test_report_explains_why_nothing_is_embedded(result):
+    data = build_report_data(result, alignments_note="te groot")
+    assert data["igv"]["embedded"] is None and data["igv"]["note"] == "te groot"
+
+
+def test_viewer_stays_offline():
+    # igv.js otherwise fetches genome lists from igv.org when the report opens.
+    assert "loadDefaultGenomes: false" in load_template()

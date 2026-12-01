@@ -6,6 +6,7 @@ bundled igv.js (``vendor/igv.min.js``, MIT) for the genome viewer, so the report
 stays a single offline file.
 """
 
+import base64
 import datetime
 import html
 import json
@@ -19,6 +20,7 @@ from typing import Any
 from bamalyze import __version__
 from bamalyze.bam import describe_flags
 from bamalyze.errors import BamalyzeError
+from bamalyze.igv import ViewerAlignments
 from bamalyze.pipeline import AnalysisResult
 from bamalyze.stats import round_or_none
 from bamalyze.visualization import depth_profiles, select_plot_contigs, trim_histogram
@@ -32,13 +34,22 @@ def default_output_path(bam_path: str) -> str:
     return os.path.splitext(os.path.basename(bam_path))[0] + ".coverage.html"
 
 
-def build_report_data(result: AnalysisResult, now: datetime.datetime | None = None, igv: bool = True) -> dict[str, Any]:
+def build_report_data(
+    result: AnalysisResult,
+    now: datetime.datetime | None = None,
+    igv: bool = True,
+    alignments: ViewerAlignments | None = None,
+    alignments_note: str | None = None,
+) -> dict[str, Any]:
     """Build the JSON payload consumed by the report template.
 
     Args:
         result: The analysis result.
         now: Timestamp shown as generation time (defaults to the current time).
         igv: Include the genome viewer. Without it the report has no IGV card and no igv.js.
+        alignments: Slimmed-down BAM embedded for the genome viewer; ``None`` means the user
+            loads the BAM in the viewer by drag and drop.
+        alignments_note: Why no alignments are embedded, shown in the viewer.
     """
     config = result.config
     summary = result.genome_summary
@@ -85,12 +96,37 @@ def build_report_data(result: AnalysisResult, now: datetime.datetime | None = No
         "reads": result.read_stats,
         "qc": result.qc,
         "qc_error": result.qc_error,
-        # File names the genome viewer asks the user to choose (a page on disk cannot open them itself);
         # None leaves the viewer out of the report entirely.
-        "igv": {"bam": os.path.basename(config.bam), "index": os.path.basename(result.index_path)} if igv else None,
+        "igv": viewer_data(config.bam, result.index_path, alignments, alignments_note) if igv else None,
     }
     data["meta"]["runtime_s"] = round(time.time() - result.started_at, 1)
     return data
+
+
+def viewer_data(
+    bam_path: str, index_path: str, alignments: ViewerAlignments | None, note: str | None
+) -> dict[str, Any]:
+    """Genome-viewer part of the payload.
+
+    ``bam``/``index`` are the file names the viewer asks for when the user loads a BAM
+    (a page on disk cannot open files itself). ``embedded`` holds the base64-encoded
+    slimmed-down BAM and index, or ``None``; ``note`` explains why nothing is embedded.
+    """
+    embedded = None
+    if alignments is not None:
+        embedded = {
+            "bam": base64.b64encode(alignments.bam).decode("ascii"),
+            "index": base64.b64encode(alignments.index).decode("ascii"),
+            "index_format": alignments.index_format,
+            "reads": alignments.reads,
+            "bytes": alignments.size,
+        }
+    return {
+        "bam": os.path.basename(bam_path),
+        "index": os.path.basename(index_path),
+        "embedded": embedded,
+        "note": note,
+    }
 
 
 @cache
