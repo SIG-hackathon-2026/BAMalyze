@@ -15,6 +15,7 @@
   --good: #006c10; --warn-bg: #fff4d6; --bad: #c22e2f;
   --st-good: #0aac23; --st-warn: #fbb315; --st-crit: #dc3c3d;
   --z-pass: rgba(10,172,35,0.16); --z-warn: rgba(251,179,21,0.30); --z-fail: rgba(220,60,61,0.18);
+  --quality-orange: rgba(244,114,48,0.16);
   --viewer-bg: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
@@ -27,6 +28,7 @@
     --ref: #e76624;
     --good: #53c556; --warn-bg: #3a2f10; --bad: #eb6263;
     --z-pass: rgba(10,172,35,0.22); --z-warn: rgba(251,179,21,0.26); --z-fail: rgba(220,60,61,0.26);
+    --quality-orange: rgba(231,102,36,0.22);
     --viewer-bg: #ffffff;
   }
 }
@@ -39,6 +41,7 @@
   --ref: #e76624;
   --good: #53c556; --warn-bg: #3a2f10; --bad: #eb6263;
   --z-pass: rgba(10,172,35,0.22); --z-warn: rgba(251,179,21,0.26); --z-fail: rgba(220,60,61,0.26);
+  --quality-orange: rgba(231,102,36,0.22);
   --viewer-bg: #ffffff;
 }
 * { box-sizing: border-box; }
@@ -71,6 +74,7 @@ header .sub { color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
 .chart .axisl { stroke: var(--axis); stroke-width: 1; }
 .chart .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
 .chart .area { fill: var(--series-fill); stroke: none; }
+#qualityChart .area { display: none; }
 .chart .bar { fill: var(--series); }
 .chart .bar.hl { fill: var(--series-hover); }
 .chart .ref { stroke: var(--ref); stroke-width: 1.5; stroke-dasharray: 5 4; }
@@ -217,6 +221,19 @@ a { color: var(--series); }
 </section>
 
 <section class="card">
+  <h2>Phred-kwaliteit langs het genoom</h2>
+  <p class="desc">Phred-score van de gemiddelde geschatte base-call foutkans per interval, voor uitgelijnde basen met een beschikbare kwaliteitsscore.</p>
+  <div class="controls" id="qualityControls"><label>Weergave <select id="qualitySel"></select></label></div>
+  <div class="chart" id="qualityChart"></div>
+  <div class="zlegend" id="qualityLegend" hidden>
+    <span><i style="background:var(--z-fail)"></i>Phred &lt; 10</span>
+    <span><i style="background:var(--quality-orange)"></i>Phred 10 t/m 15</span>
+    <span><i style="background:var(--z-pass)"></i>Phred &gt; 15</span>
+  </div>
+  <p class="note" id="qualityNote" aria-live="polite"></p>
+</section>
+
+<section class="card">
   <h2>Statistieken per contig</h2>
   <p class="desc">Klik op een kolomkop om te sorteren.</p>
   <div class="tablewrap"><table id="contigTable"></table></div>
@@ -296,11 +313,15 @@ function xyChart(host, o) {
   const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.aria || ""}, host);
   const xMin = o.xMin ?? 0, xMax = o.xMax;
   let yMax = o.yMax;
-  if (yMax == null) yMax = Math.max(1e-9, ...o.y.filter(v => v != null));
+  if (yMax == null) yMax = o.y.reduce((max, v) => v == null ? max : Math.max(max, v), 1e-9);
   const yt = niceTicks(0, yMax, 5); yMax = yt.ticks[yt.ticks.length - 1] || yMax;
   const X = v => m.l + (v - xMin) / (xMax - xMin || 1) * pw;
   const Y = v => m.t + ph - Math.min(v, yMax) / yMax * ph;
   const g = el("g", {}, svg);
+  for (const band of o.bands || []) {
+    const top = Y(band.max ?? yMax), bottom = Y(band.min);
+    el("rect", {x: m.l, y: top, width: pw, height: bottom - top, fill: band.fill}, g);
+  }
   for (const t of yt.ticks) {
     el("line", {x1: m.l, x2: m.l + pw, y1: Y(t), y2: Y(t), class: t === 0 ? "axisl" : "gridl"}, g);
     txt(g, m.l - 8, Y(t) + 4, o.yFmt ? o.yFmt(t) : nf(t), {"text-anchor": "end"});
@@ -337,6 +358,7 @@ function xyChart(host, o) {
       seg = [];
     };
     for (let i = 0; i < n; i++) {
+      if (o.breaks && o.breaks[i]) flush();
       if (o.y[i] == null) { flush(); continue; }
       seg.push([X(o.x[i]).toFixed(1), Y(o.y[i]).toFixed(1)]);
     }
@@ -344,6 +366,9 @@ function xyChart(host, o) {
     el("path", {d: da, class: "area"}, g);
     el("path", {d: dl, class: "line"}, g);
     for (const [cx, cy] of singles) el("circle", {cx, cy, r: 2, fill: "var(--series)"}, g);
+  }
+  for (const boundary of o.boundaries || []) {
+    el("line", {x1: X(boundary), x2: X(boundary), y1: m.t, y2: m.t + ph, class: "axisl"}, g);
   }
   if (o.ref && o.ref.y != null && o.ref.y <= yMax) {
     el("line", {x1: m.l, x2: m.l + pw, y1: Y(o.ref.y), y2: Y(o.ref.y), class: "ref"}, g);
@@ -390,6 +415,17 @@ function xyChart(host, o) {
   hit.addEventListener("pointermove", move);
   hit.addEventListener("pointerleave", leave);
   hit.addEventListener("blur", leave);
+  if (o.keyboard) {
+    hit.setAttribute("aria-label", "Gebruik de pijltjestoetsen om intervallen te bekijken");
+    hit.addEventListener("keydown", ev => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      ev.preventDefault();
+      const i = last == null ? 0 : Math.max(0, Math.min(n - 1, last + (ev.key === "ArrowRight" ? 1 : -1)));
+      const r = svg.getBoundingClientRect();
+      move({clientX: r.left + X(o.x[i]) * r.width / W, clientY: r.top + m.t * r.height / H});
+      o.keyboard(i);
+    });
+  }
   if (o.onClick) {
     hit.style.cursor = "pointer";
     hit.addEventListener("click", ev => o.onClick(nearest(pxOf(ev))));
@@ -508,6 +544,47 @@ function drawTrack() {
 }
 sel.addEventListener("change", drawTrack);
 clipBox.addEventListener("change", drawTrack);
+
+const qualitySel = document.getElementById("qualitySel"), qualityNote = document.getElementById("qualityNote"),
+      qualityLegend = document.getElementById("qualityLegend");
+const qualityGenome = D.contigs.length > 1;
+if (qualityGenome) {
+  const op = document.createElement("option"); op.value = ""; op.textContent = "Genoom"; qualitySel.appendChild(op);
+}
+for (const c of D.plot_contigs) {
+  const op = document.createElement("option"); op.value = c; op.textContent = c; qualitySel.appendChild(op);
+}
+document.getElementById("qualityControls").hidden = !qualityGenome;
+function drawQuality() {
+  const c = qualitySel.value, genome = qualityGenome && !c;
+  const rows = genome ? D.quality.genome : D.quality.tracks[c];
+  const host = document.getElementById("qualityChart");
+  qualityNote.textContent = "";
+  qualityLegend.hidden = !rows || !rows.some(row => row[2] != null);
+  if (qualityLegend.hidden) {
+    host.replaceChildren(); qualityNote.textContent = "Geen bruikbare kwaliteitsscores beschikbaar voor deze weergave."; return;
+  }
+  const describe = i => {
+    const row = rows[i], name = genome ? row[3] : c, offset = genome ? row[4] : 0;
+    return [row[2] == null ? "Geen kwaliteitsscore" : nf(row[2], 2) + " Phred",
+            `${name}:${nf(row[0] - offset + 1)}–${nf(row[1] - offset)} bp`];
+  };
+  const breaks = rows.map((row, i) => genome && i > 0 && row[3] !== rows[i - 1][3]);
+  xyChart(host, {
+    x: rows.map(row => (row[0] + row[1]) / 2), y: rows.map(row => row[2]),
+    xMin: 0, xMax: genome ? D.quality.length : byName[c].length, height: 280,
+    yMax: rows.reduce((max, row) => row[2] == null ? max : Math.max(max, row[2]), 40),
+    bands: [{min: 0, max: 10, fill: "var(--z-fail)"},
+            {min: 10, max: 15, fill: "var(--quality-orange)"},
+            {min: 15, fill: "var(--z-pass)"}],
+    xFmt: posFmt, yFmt: v => nf(v), xTitle: genome ? "Positie in het genoom (bp)" : `Positie op ${c} (bp)`,
+    yTitle: "Phred", aria: "Phred-kwaliteit langs " + (genome ? "het genoom" : c),
+    breaks, boundaries: rows.filter((_, i) => breaks[i]).map(row => row[0]), tip: describe,
+    keyboard: i => { qualityNote.textContent = describe(i).join(" · "); }
+  });
+  qualityNote.textContent = genome ? "Verticale lijnen markeren contiggrenzen. Gebruik de pijltjestoetsen in de grafiek voor intervalwaarden." : "Gebruik de pijltjestoetsen in de grafiek voor intervalwaarden.";
+}
+qualitySel.addEventListener("change", drawQuality);
 
 // ---- Staven per contig -------------------------------------------------------
 function drawContigBars() {
@@ -847,7 +924,7 @@ for (const [k, v] of metaRows) {
 }
 
 // ---- Render & resize -------------------------------------------------------------
-function drawAll() { drawCum(); drawHist(); drawTrack(); drawContigBars(); }
+function drawAll() { drawCum(); drawHist(); drawTrack(); drawContigBars(); drawQuality(); }
 drawAll();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
 })();

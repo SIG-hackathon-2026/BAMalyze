@@ -8,11 +8,12 @@ Progress and warnings are reported through :mod:`logging` (logger ``bamalyze``).
 
 import csv
 import logging
+import math
 import os
 import time
 import urllib.error
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -273,6 +274,11 @@ def run_analysis(config: AnalysisConfig, on_progress: ProgressCallback | None = 
 
     # ---- Depth -------------------------------------------------------------------
     tasks = build_tasks(contigs, bam_info, regions_by_contig)
+    genome_bin_size = max(1, math.ceil(sum(task.length for task in tasks) / config.bins))
+    offset = 0
+    for i, task in enumerate(tasks):
+        tasks[i] = replace(task, genome_offset=offset, genome_bin_size=genome_bin_size)
+        offset += task.length
     total_bp = sum(task.target_bp for task in tasks)
     logger.info("Analyse van %d contig(s), %s bp, met %d proces(sen)…", len(tasks), f"{total_bp:,}", config.processes)
 

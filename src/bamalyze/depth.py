@@ -21,6 +21,8 @@ from bamalyze.bam import FLAG_SUPPLEMENTARY
 from bamalyze.regions import Region
 from bamalyze.stats import add_padded
 
+_ERROR_PROBABILITIES = np.power(10.0, -np.arange(255) / 10.0)
+
 
 @dataclass(frozen=True)
 class DepthOptions:
@@ -60,6 +62,8 @@ class ContigTask:
     mapped_reads: int
     intervals: list[tuple[int, int]]
     regions: list[Region] = field(default_factory=list)
+    genome_offset: int = 0
+    genome_bin_size: int = 0
 
     @property
     def target_bp(self) -> int:
@@ -98,6 +102,10 @@ class ContigResult:
     region_min: np.ndarray
     region_ge: np.ndarray
     read_length_hist: np.ndarray
+    quality_error_sum: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    quality_count: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    genome_quality_error_sum: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    genome_quality_count: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     @property
     def analysed_bp(self) -> int:
@@ -113,6 +121,7 @@ def window_depth(
     exclude_flags: int,
     min_mapq: int,
     count_reads_from: int,
+    quality_bins: tuple[int, int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, list[int]]:
     """Compute the depth for every position in ``[start, end)`` of *contig*.
 
@@ -132,6 +141,33 @@ def window_depth(
             continue
         if read.reference_start >= count_reads_from and not read.flag & FLAG_SUPPLEMENTARY:
             read_lengths.append(read.infer_read_length() or 0)
+        if quality_bins is not None and read.query_qualities is not None:
+            bin_size, genome_bin_size, offset, sums, counts, genome_sums, genome_counts = quality_bins
+            qualities = np.asarray(read.query_qualities, dtype=np.int64)
+            missing_qualities = bool(np.any(qualities == 255))
+            ref, query = read.reference_start, 0
+            for op, length in read.cigartuples or ():
+                if op in (0, 7, 8):
+                    left, right = max(ref, start), min(ref + length, end)
+                    if left < right:
+                        for width, shift, target_sum, target_count in (
+                            (bin_size, 0, sums, counts),
+                            (genome_bin_size, offset, genome_sums, genome_counts),
+                        ):
+                            pos = left
+                            while pos < right:
+                                stop = min(right, ((pos + shift) // width + 1) * width - shift)
+                                index = (pos + shift) // width - shift // width
+                                scores = qualities[query + pos - ref : query + stop - ref]
+                                if missing_qualities:
+                                    scores = scores[scores != 255]
+                                target_sum[index] += _ERROR_PROBABILITIES[scores].sum()
+                                target_count[index] += len(scores)
+                                pos = stop
+                if op in (0, 1, 4, 7, 8):
+                    query += length
+                if op in (0, 2, 3, 7, 8):
+                    ref += length
         for block_start, block_end in read.get_blocks():
             if block_end <= start or block_start >= end:
                 continue
@@ -154,6 +190,12 @@ def compute_contig_depth(bam: pysam.AlignmentFile, task: ContigTask, options: De
     n_bins = math.ceil(task.length / bin_size)
     bin_sum = np.zeros(n_bins, dtype=np.float64)
     bin_count = np.zeros(n_bins, dtype=np.int64)
+    quality_error_sum = np.zeros(n_bins, dtype=np.float64)
+    quality_count = np.zeros(n_bins, dtype=np.int64)
+    genome_bin_size = task.genome_bin_size or bin_size
+    genome_n = (task.genome_offset + task.length - 1) // genome_bin_size - task.genome_offset // genome_bin_size + 1
+    genome_quality_error_sum = np.zeros(genome_n, dtype=np.float64)
+    genome_quality_count = np.zeros(genome_n, dtype=np.int64)
     depth_sum = depth_sumsq = 0.0
     depth_max = 0
     read_length_hist = np.zeros(1, dtype=np.int64)
@@ -176,7 +218,22 @@ def compute_contig_depth(bam: pysam.AlignmentFile, task: ContigTask, options: De
             else:
                 count_reads_from = -1 if win_start == interval_start else win_start
                 depth, read_lengths = window_depth(
-                    bam, task.name, win_start, win_end, options.exclude_flags, options.min_mapq, count_reads_from
+                    bam,
+                    task.name,
+                    win_start,
+                    win_end,
+                    options.exclude_flags,
+                    options.min_mapq,
+                    count_reads_from,
+                    (
+                        bin_size,
+                        genome_bin_size,
+                        task.genome_offset,
+                        quality_error_sum,
+                        quality_count,
+                        genome_quality_error_sum,
+                        genome_quality_count,
+                    ),
                 )
                 if read_lengths:
                     read_length_hist = add_padded(
@@ -219,6 +276,10 @@ def compute_contig_depth(bam: pysam.AlignmentFile, task: ContigTask, options: De
         region_min=region_min,
         region_ge=region_ge,
         read_length_hist=read_length_hist,
+        quality_error_sum=quality_error_sum,
+        quality_count=quality_count,
+        genome_quality_error_sum=genome_quality_error_sum,
+        genome_quality_count=genome_quality_count,
     )
 
 
