@@ -6,3 +6,4 @@ __pycache__/
 *.coverage.html
 *.tsv
 tests/data/
+.DS_Store
