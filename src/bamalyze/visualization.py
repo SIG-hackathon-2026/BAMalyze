@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from bamalyze.depth import ContigResult
+from bamalyze.stats import read_length_stats
 
 
 def select_plot_contigs(results: Mapping[str, ContigResult], contigs: Sequence[str], max_contigs: int) -> list[str]:
@@ -73,3 +74,14 @@ def trim_histogram(hist: np.ndarray) -> list[int]:
     """Drop trailing empty bins from a depth histogram (keeps at least one bin)."""
     nonzero = np.nonzero(hist)[0]
     return hist[: (nonzero[-1] + 1 if nonzero.size else 1)].tolist()
+
+
+def contig_details(results: Mapping[str, ContigResult], plot_contigs: Sequence[str]) -> dict[str, Any]:
+    """Depth histogram and read-length statistics per plotted contig (for the report's contig selector)."""
+    return {
+        contig: {
+            "hist": trim_histogram(results[contig].depth_hist),
+            "reads": read_length_stats(results[contig].read_length_hist),
+        }
+        for contig in plot_contigs
+    }

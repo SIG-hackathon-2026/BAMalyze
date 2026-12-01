@@ -134,8 +134,9 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .zlegend i.med { width: 0; height: 14px; border-left: 1.5px dashed var(--ink-2); border-radius: 0; }
 a { color: var(--series); }
 .controls input[type=file] { font: inherit; font-size: 12px; color: var(--ink); max-width: 100%; }
-.igv { background: var(--viewer-bg); border: 1px solid var(--border); border-radius: 8px; min-height: 120px; overflow: hidden; }
+.igv { background: var(--viewer-bg); border: 1px solid var(--border); border-radius: 8px; min-height: 120px; }
 .card.drop { outline: 2px dashed var(--series); outline-offset: -2px; }
+.scopebar { margin: 16px 0 0; }
 .btn { font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis);
   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 </style>
@@ -146,6 +147,11 @@ a { color: var(--series); }
   <h1 id="title"></h1>
   <div class="sub" id="subtitle"></div>
 </header>
+
+<div class="controls scopebar" id="scopeBar" hidden>
+  <label>Weergave <select id="scopeSel"></select></label>
+  <span id="scopeNote" hidden>Referentie en qc.watch gelden altijd voor alle contigs.</span>
+</div>
 
 <section class="tiles" id="tiles"></section>
 
@@ -264,7 +270,10 @@ const nf = (v, d = 0) => v == null ? "–" : Number(v).toLocaleString("nl-NL", {
 const pf = v => v == null ? "–" : nf(v, v >= 99.995 || v === 0 ? 0 : 2) + "%";
 const bp = v => v >= 1e9 ? nf(v / 1e9, 2) + " Gb" : v >= 1e6 ? nf(v / 1e6, 2) + " Mb" : v >= 1e3 ? nf(v / 1e3, 1) + " kb" : nf(v) + " bp";
 const scopeWord = M.mode === "bed" ? "doelregio-basen" : "genoombasen";
-document.querySelectorAll(".scope").forEach(e => e.textContent = scopeWord);
+const byName = Object.fromEntries(D.contigs.map(c => [c.name, c]));
+// Gekozen weergave bovenaan: "" = alle contigs, anders de naam van één contig.
+let scope = "";
+const scopeText = () => scope ? `basen van ${scope}` : scopeWord;
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -446,18 +455,35 @@ function tile(k, v, small) {
   if (small) { const s = document.createElement("div"); s.className = "s"; s.textContent = small; d.appendChild(s); }
   tiles.appendChild(d);
 }
-tile("Gemiddelde depth", nf(S.mean, 1) + "×");
-tile("Mediane depth", nf(S.median) + "×");
-tile(M.mode === "bed" ? "Doelregio" : "Geanalyseerd", bp(S.bases), `${nf(S.n_contigs)} contig${S.n_contigs === 1 ? "" : "s"}`);
-tile("Gemapte reads", nf(S.mapped_reads), S.unmapped_reads ? `+ ${nf(S.unmapped_reads)} unmapped` : "");
+function drawTiles() {
+  tiles.replaceChildren();
+  const c = scope ? byName[scope] : null;
+  const unmapped = c ? c.unmapped : S.unmapped_reads;
+  tile("Gemiddelde depth", nf(c ? c.mean : S.mean, 1) + "×");
+  tile("Mediane depth", nf(c ? c.median : S.median) + "×");
+  tile(M.mode === "bed" ? "Doelregio" : "Geanalyseerd", bp(c ? c.bases : S.bases),
+       c ? c.name : `${nf(S.n_contigs)} contig${S.n_contigs === 1 ? "" : "s"}`);
+  tile("Gemapte reads", nf(c ? c.mapped : S.mapped_reads), unmapped ? `+ ${nf(unmapped)} unmapped` : "");
+}
 
 // ---- Histogram & cumulatief -----------------------------------------------
-const H = D.hist, total = H.reduce((a, b) => a + b, 0);
-const ge = new Array(H.length + 1).fill(0);
-for (let d = H.length - 1; d >= 0; d--) ge[d] = ge[d + 1] + H[d];
+let H, total, ge, xCap, capped, withZero;
 function quant(q) { let c = 0; for (let d = 0; d < H.length; d++) { c += H[d]; if (c >= q * total) return d; } return H.length - 1; }
-const xCap = Math.max(10, Math.min(Math.ceil(quant(0.99) * 1.1), Math.ceil(S.median * 4 + 10)));
-const capped = H.length - 1 > xCap;
+// 0× telt mee, behalve als het zo vaak voorkomt (≥ 30%) dat de rest van het histogram wegvalt.
+function setHist() {
+  H = scope ? D.contig_detail[scope].hist : D.hist;
+  total = H.reduce((a, b) => a + b, 0);
+  ge = new Array(H.length + 1).fill(0);
+  for (let d = H.length - 1; d >= 0; d--) ge[d] = ge[d + 1] + H[d];
+  const median = scope ? byName[scope].median : S.median;
+  xCap = Math.max(10, Math.min(Math.ceil(quant(0.99) * 1.1), Math.ceil(median * 4 + 10)));
+  capped = H.length - 1 > xCap;
+  withZero = total > 0 && H[0] / total < 0.3;
+  const note = document.getElementById("histNote");
+  note.hidden = withZero || total === 0;
+  note.textContent = note.hidden ? "" : `0× is niet getoond: ${pf(100 * H[0] / total)} van de ${scopeText()} heeft geen reads. ` +
+    "De percentages zijn t.o.v. de basen met ≥ 1×.";
+}
 
 function drawCum() {
   const xs = [], ys = [];
@@ -475,18 +501,10 @@ function drawCum() {
     x: xs, y: ys, xMax: xs[xs.length - 1], yMax: 100, marks,
     yFmt: v => v + "%", xFmt: v => v + "×", xTitle: "Depth (≥ X)",
     aria: "Cumulatieve coverage",
-    tip: i => [pf(ys[i]), `van de ${scopeWord} heeft ≥ ${xs[i]}× depth`]
+    tip: i => [pf(ys[i]), `van de ${scopeText()} heeft ≥ ${xs[i]}× depth`]
   });
 }
 
-// 0× telt mee, behalve als het zo vaak voorkomt (≥ 30%) dat de rest van het histogram wegvalt.
-const withZero = total > 0 && H[0] / total < 0.3;
-if (!withZero && total > 0) {
-  const note = document.getElementById("histNote");
-  note.hidden = false;
-  note.textContent = `0× is niet getoond: ${pf(100 * H[0] / total)} van de ${scopeWord} heeft geen reads. ` +
-    "De percentages zijn t.o.v. de basen met ≥ 1×.";
-}
 function drawHist() {
   const start = withZero ? 0 : 1;
   const span = xCap - start + 1;
@@ -512,8 +530,9 @@ function drawHist() {
 
 // ---- Depth langs contig ----------------------------------------------------
 const sel = document.getElementById("trackSel"), clipBox = document.getElementById("trackClip");
-const byName = Object.fromEntries(D.contigs.map(c => [c.name, c]));
-for (const c of D.plot_contigs) {
+// Contigs in de keuzelijsten op grootte, grootste eerst.
+const bySize = D.plot_contigs.slice().sort((a, b) => byName[b].length - byName[a].length);
+for (const c of bySize) {
   const op = document.createElement("option"); op.value = c; op.textContent = `${c} (${bp(byName[c].length)})`; sel.appendChild(op);
 }
 function posFmt(v, step) {
@@ -552,7 +571,7 @@ const qualityGenome = D.contigs.length > 1;
 if (qualityGenome) {
   const op = document.createElement("option"); op.value = ""; op.textContent = "Genoom"; qualitySel.appendChild(op);
 }
-for (const c of D.plot_contigs) {
+for (const c of bySize) {
   const op = document.createElement("option"); op.value = c; op.textContent = c; qualitySel.appendChild(op);
 }
 document.getElementById("qualityControls").hidden = !qualityGenome;
@@ -704,7 +723,7 @@ function miniStats(host, items) {
     host.appendChild(d);
   }
 }
-const A = D.assembly, RS = D.reads;
+const A = D.assembly;
 miniStats(document.getElementById("asmStats"), [
   ["Genoomgrootte", bp(A.size), nf(A.size) + " bp"],
   ["Contigs", nf(A.n_contigs)],
@@ -713,14 +732,18 @@ miniStats(document.getElementById("asmStats"), [
   ["Langste contig", bp(A.longest)],
   ["GC-gehalte", A.gc == null ? "–" : nf(A.gc, 2) + "%", A.gc == null ? "geef --reference op" : (A.gc_note ? "zie waarschuwing" : "")],
 ]);
-miniStats(document.getElementById("readStats"), [
-  ["Reads", nf(RS.n)],
-  ["Basen in reads", bp(RS.bases)],
-  ["Gem. leeslengte", RS.mean == null ? "–" : nf(RS.mean, 1) + " bp"],
-  ["Leeslengte N50", nf(RS.n50) + " bp"],
-  ["Leeslengte N90", nf(RS.n90) + " bp"],
-  ["Langste read", nf(RS.max) + " bp", `kortste: ${nf(RS.min)} bp`],
-]);
+function drawReads() {
+  const RS = scope ? D.contig_detail[scope].reads : D.reads, host = document.getElementById("readStats");
+  host.replaceChildren();
+  miniStats(host, [
+    ["Reads", nf(RS.n)],
+    ["Basen in reads", bp(RS.bases)],
+    ["Gem. leeslengte", RS.mean == null ? "–" : nf(RS.mean, 1) + " bp"],
+    ["Leeslengte N50", nf(RS.n50) + " bp"],
+    ["Leeslengte N90", nf(RS.n90) + " bp"],
+    ["Langste read", nf(RS.max) + " bp", `kortste: ${nf(RS.min)} bp`],
+  ]);
+}
 
 // ---- Vergelijking met qc.watch ----------------------------------------------------
 function fmtMetric(unit, v) {
@@ -858,6 +881,15 @@ if (D.igv) {
       })
     : Promise.reject(new Error("igv.js niet beschikbaar"));
   igvReady.catch(e => { igvNote.textContent = `De genoomviewer kon niet starten: ${e.message || e}`; });
+  // igv.js tekent in een Shadow DOM, dus onze CSS bereikt zijn menu's niet. Lange menu's
+  // (bv. het tandwiel van het alignment-spoor) krijgen hier een maximale hoogte en een scrollbalk.
+  igvReady.then(() => {
+    const root = document.getElementById("igvHost").shadowRoot;
+    if (!root) return;
+    const style = document.createElement("style");
+    style.textContent = ".igv-menu-popup { max-height: 70vh; overflow-y: auto; }";
+    root.appendChild(style);
+  }).catch(() => {});
 
   // IGV tekent reads pas onder ~30 kb; een groter gebied opent op de middelste 10 kb.
   const IGV_MAX_SPAN = 30000, IGV_ZOOM_SPAN = 10000;
@@ -923,7 +955,28 @@ for (const [k, v] of metaRows) {
 }
 
 // ---- Render & resize -------------------------------------------------------------
+// ---- Weergave: alle contigs of één contig ---------------------------------------
+const scopeSel = document.getElementById("scopeSel");
+if (bySize.length > 1) {
+  document.getElementById("scopeBar").hidden = false;
+  const all = document.createElement("option"); all.value = ""; all.textContent = `Alle contigs (${nf(S.n_contigs)})`;
+  scopeSel.appendChild(all);
+  for (const c of bySize) {
+    const op = document.createElement("option"); op.value = c; op.textContent = `${c} (${bp(byName[c].length)})`; scopeSel.appendChild(op);
+  }
+}
+function applyScope() {
+  document.getElementById("scopeNote").hidden = !scope;
+  document.querySelectorAll(".scope").forEach(e => e.textContent = scopeText());
+  // De grafieken per contig volgen de keuze; bij "alle contigs" blijft hun eigen keuze staan.
+  if (scope) sel.value = scope;
+  if (scope || qualityGenome) qualitySel.value = scope;
+  drawTiles(); drawReads(); setHist();
+}
+scopeSel.addEventListener("change", () => { scope = scopeSel.value; applyScope(); drawAll(); });
+
 function drawAll() { drawCum(); drawHist(); drawTrack(); drawContigBars(); drawQuality(); }
+applyScope();
 drawAll();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
 })();

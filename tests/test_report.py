@@ -74,6 +74,11 @@ def test_build_report_data(result):
     assert [c["plot"] for c in data["contigs"]] == [True, False]
     assert list(data["tracks"]) == ["chr1"]
     assert data["hist"] == [115, 30, 5]
+    # per-contig details for the contig selector: only for plotted contigs, consistent with the contig rows
+    assert list(data["contig_detail"]) == ["chr1"]
+    chr1 = data["contigs"][0]
+    assert sum(data["contig_detail"]["chr1"]["hist"]) == chr1["bases"]
+    assert data["contig_detail"]["chr1"]["reads"]["n"] >= 1
     # the analysis result itself is not modified
     assert "plot" not in result.contig_rows[0]
 

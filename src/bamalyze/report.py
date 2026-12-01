@@ -21,7 +21,13 @@ from bamalyze.bam import describe_flags
 from bamalyze.errors import BamalyzeError
 from bamalyze.pipeline import AnalysisResult
 from bamalyze.stats import round_or_none
-from bamalyze.visualization import depth_profiles, quality_profiles, select_plot_contigs, trim_histogram
+from bamalyze.visualization import (
+    contig_details,
+    depth_profiles,
+    quality_profiles,
+    select_plot_contigs,
+    trim_histogram,
+)
 
 MAX_REGIONS_IN_HTML = 1000
 """The report lists only the lowest-coverage regions; the TSV export has all of them."""
@@ -77,6 +83,7 @@ def build_report_data(result: AnalysisResult, now: datetime.datetime | None = No
         "contigs": [{**row, "plot": row["name"] in plotted} for row in result.contig_rows],
         "plot_contigs": plot_contigs,
         "tracks": depth_profiles(result.contig_results, plot_contigs),
+        "contig_detail": contig_details(result.contig_results, plot_contigs),
         "quality": quality_profiles(
             result.contig_results, result.bam_info.contig_lengths, result.contigs, plot_contigs, config.bins
         ),
