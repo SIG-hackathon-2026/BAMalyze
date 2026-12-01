@@ -1,0 +1,9 @@
+.git
+.github
+**/__pycache__
+*.bam
+*.bai
+*.csi
+*.html
+*.tsv
+tests/data
