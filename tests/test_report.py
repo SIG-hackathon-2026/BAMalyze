@@ -7,7 +7,14 @@ import pytest
 from bamalyze import __version__
 from bamalyze.errors import BamalyzeError
 from bamalyze.pipeline import AnalysisConfig, run_analysis
-from bamalyze.report import build_report_data, default_output_path, load_template, render_html, write_report
+from bamalyze.report import (
+    build_report_data,
+    default_output_path,
+    load_igv_js,
+    load_template,
+    render_html,
+    write_report,
+)
 from bamalyze.tsv import write_tsv_files
 
 
@@ -28,6 +35,30 @@ def test_default_output_path():
 def test_template_has_placeholders():
     template = load_template()
     assert template.count("__DATA__") == 1 and template.count("__TITLE__") == 1
+    assert template.count("__IGV_JS__") == 1
+
+
+def test_render_html_inlines_igv_and_fills_every_placeholder(result):
+    data = build_report_data(result)
+    data["meta"]["title"] = "__DATA__ __IGV_JS__"  # placeholders in values are not expanded again
+    page = render_html(data)
+    igv_js = load_igv_js()
+    assert len(igv_js) > 1_000_000 and "</script" not in igv_js
+    assert f"<script>{igv_js}</script>" in page  # igv.js is inlined in full ...
+    assert 'src="http' not in page  # ... and nothing is loaded from a CDN
+    assert "<title>__DATA__ __IGV_JS__</title>" in page
+    assert embedded_data(page)["meta"]["title"] == "__DATA__ __IGV_JS__"
+    assert embedded_data(page)["igv"] == {"bam": "small.bam", "index": "small.bam.bai"}
+
+
+def test_report_without_igv_has_no_viewer(result):
+    data = build_report_data(result, igv=False)
+    assert data["igv"] is None
+    page = render_html(data)
+    assert load_igv_js() not in page and "<script></script>" in page
+    # the card starts hidden; the template's JS only unhides it when data["igv"] is set
+    assert '<section class="card" id="igvCard" hidden>' in page
+    assert len(page) < len(render_html(build_report_data(result))) - 1_000_000
 
 
 def test_build_report_data(result):
