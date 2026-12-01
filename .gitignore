@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 *.bam
 *.bai
+*.fasta
+*.fa
+*.fasta.gz
 *.csi
 *.coverage.html
 *.tsv
