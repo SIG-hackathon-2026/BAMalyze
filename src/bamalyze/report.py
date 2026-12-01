@@ -53,7 +53,7 @@ def build_report_data(result: AnalysisResult, now: datetime.datetime | None = No
 
     data: dict[str, Any] = {
         "meta": {
-            "title": config.title or f"Depth & coverage – {os.path.basename(config.bam)}",
+            "title": config.title or f"Statistieken voor {os.path.basename(config.bam)}",
             "bam": os.path.abspath(config.bam),
             "index": os.path.abspath(result.index_path),
             "bed": os.path.abspath(config.bed) if config.bed else None,

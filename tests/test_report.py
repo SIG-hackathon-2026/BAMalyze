@@ -67,7 +67,7 @@ def test_build_report_data(result):
     assert data["meta"]["version"] == __version__
     assert data["meta"]["mode"] == "genome"
     assert data["meta"]["exclude_flags"] == "0x704"
-    assert data["meta"]["title"] == "Depth & coverage – small.bam"
+    assert data["meta"]["title"] == "Statistieken voor small.bam"
     assert data["thresholds"] == [1, 2]
     assert data["summary"]["mapped_reads"] == 5
     assert data["plot_contigs"] == ["chr1"]
