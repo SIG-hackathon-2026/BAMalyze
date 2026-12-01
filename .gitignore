@@ -9,4 +9,10 @@ __pycache__/
 *.coverage.html
 *.tsv
 tests/data/
+.venv/
+dist/
+.pytest_cache/
+.coverage
+.ruff_cache/
+.mypy_cache/
 .DS_Store

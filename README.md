@@ -86,6 +86,16 @@ python bam_depth_report.py sample.bam -o sample.coverage.html
 
 De index (`sample.bam.bai`, `sample.bai` of `.csi`) wordt automatisch naast de BAM gezocht. Staat hij ergens anders, geef hem dan op met `-i`.
 
+Je kunt BAMalyze ook als pakket installeren. Dan heb je het commando `bamalyze`, met dezelfde opties:
+
+```bash
+pip install .
+```
+
+```bash
+bamalyze sample.bam -o sample.coverage.html
+```
+
 ## Opties
 
 | Optie | Betekenis | Standaard |
@@ -112,7 +122,48 @@ De index (`sample.bam.bai`, `sample.bai` of `.csi`) wordt automatisch naast de B
 
 Met `--tsv-prefix` worden ook `<prefix>.summary.tsv` (assemblage- en read-statistieken) en `<prefix>.qcwatch.tsv` geschreven.
 
+## Projectstructuur
+
+De code staat in het pakket `src/bamalyze/`. Elke module heeft één taak:
+
+| Module | Verantwoordelijkheid |
+|---|---|
+| `cli.py` | Opdrachtregel: opties inlezen en controleren, voortgang en samenvatting tonen, foutcodes |
+| `pipeline.py` | Eén analyse van begin tot eind: `AnalysisConfig` erin, `AnalysisResult` eruit. Geen argparse en geen uitvoerbestanden |
+| `bam.py` | Index zoeken, header- en indexgegevens lezen (`BamInfo`), SAM-flags |
+| `regions.py` | BED-bestanden lezen en regio's samenvoegen |
+| `depth.py` | Depth per base berekenen, per venster, eventueel in parallelle processen |
+| `stats.py` | Pure statistiek zonder I/O: depth-samenvatting, N50/N90, leeslengtes |
+| `reference.py` | GC-gehalte uit een FASTA, controle tegen de BAM-header |
+| `qcwatch.py` | Drempels van qc.watch ophalen en vergelijken (PASS/WARN/FAIL) |
+| `visualization.py` | Gegevens voor de grafieken klaarzetten (depth-profielen, histogram) |
+| `report.py` | De JSON voor het rapport opbouwen en de HTML schrijven |
+| `templates/report.html` | Opmaak en grafieken van het rapport (HTML, CSS en JavaScript) |
+| `tsv.py` | TSV-exports (`--tsv-prefix`) |
+
+`bam_depth_report.py` in de hoofdmap start dezelfde CLI, zodat bestaande opdrachten blijven werken.
+
+**Een nieuwe QC-metriek toevoegen** gaat meestal zo: de berekening als pure functie in `stats.py` (of in `depth.py` als je de reads zelf nodig hebt), aanroepen en opslaan in `pipeline.py`, doorgeven in `report.py` en tonen in `templates/report.html`.
+
 ## Testen
+
+De unit tests draaien zonder internet. Ze maken zelf kleine BAM-bestanden met reads waarvan de verwachte depth met de hand is uitgerekend:
+
+```bash
+pip install -e . pytest
+```
+
+```bash
+pytest
+```
+
+Of met uv:
+
+```bash
+uv run pytest
+```
+
+Voor grotere testdata is er een script:
 
 ```bash
 python tests/make_test_data.py

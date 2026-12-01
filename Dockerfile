@@ -13,6 +13,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+COPY src ./src
 COPY bam_depth_report.py .
 
 # Niet als root draaien; /data is de map waar je BAM/index/BED in mount
