@@ -35,6 +35,40 @@ def depth_profiles(results: Mapping[str, ContigResult], contigs: Sequence[str]) 
     return {contig: depth_profile(results[contig]) for contig in contigs}
 
 
+def quality_profiles(
+    results: Mapping[str, ContigResult],
+    lengths: Mapping[str, int],
+    contigs: Sequence[str],
+    plot_contigs: Sequence[str],
+    bins: int,
+) -> dict[str, Any]:
+    """Convert mean base error probabilities to Phred scores per interval."""
+    width = max(1, math.ceil(sum(lengths[c] for c in contigs) / bins))
+    genome: list[list[Any]] = []
+    tracks = {}
+    offset = 0
+    for contig in contigs:
+        result = results[contig]
+        length = lengths[contig]
+        if contig in plot_contigs:
+            tracks[contig] = [
+                [
+                    i * result.bin_size,
+                    min(length, (i + 1) * result.bin_size),
+                    round(-10 * math.log10(total / count), 2) if count else None,
+                ]
+                for i, (total, count) in enumerate(zip(result.quality_error_sum, result.quality_count, strict=True))
+            ]
+        for i, (total, count) in enumerate(
+            zip(result.genome_quality_error_sum, result.genome_quality_count, strict=True)
+        ):
+            start = max(offset, (offset // width + i) * width)
+            end = min(offset + length, (offset // width + i + 1) * width)
+            genome.append([start, end, round(-10 * math.log10(total / count), 2) if count else None, contig, offset])
+        offset += length
+    return {"genome": genome, "tracks": tracks, "length": offset}
+
+
 def trim_histogram(hist: np.ndarray) -> list[int]:
     """Drop trailing empty bins from a depth histogram (keeps at least one bin)."""
     nonzero = np.nonzero(hist)[0]
