@@ -648,7 +648,7 @@ qualitySel.addEventListener("change", drawQuality);
 function drawContigBars() {
   const host = document.getElementById("contigChart");
   host.replaceChildren();
-  const rows = D.contigs.filter(c => c.plot);
+  const rows = bySize.map(name => byName[name]);  // grootste contig bovenaan, niet in header-volgorde
   if (rows.length < 2) { document.getElementById("contigBarCard").hidden = true; return; }
   const W = Math.max(280, host.clientWidth), rowH = 20;
   const labW = Math.min(140, Math.max(...rows.map(r => r.name.length)) * 7 + 12);
@@ -727,7 +727,7 @@ makeTable(document.getElementById("contigTable"), [
   {h: "SD", num: true, v: r => r.sd, f: v => nf(v, 2)},
   {h: "Max", num: true, v: r => r.max, f: v => nf(v)},
   ...thrCols,
-], D.contigs, null);
+], D.contigs, [1, -1]);  // standaard op lengte, grootste eerst
 
 if (D.region_summary) {
   const R = D.region_summary;
