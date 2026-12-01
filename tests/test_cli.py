@@ -32,6 +32,11 @@ def test_parse_args_errors_exit_with_status_2(argv, message, capsys):
     assert message in capsys.readouterr().err
 
 
+def test_no_igv_flag():
+    assert cli.parse_args(["x.bam"]).no_igv is False
+    assert cli.parse_args(["x.bam", "--no-igv"]).no_igv is True
+
+
 def test_list_species_does_not_need_a_bam():
     assert cli.parse_args(["--list-species"]).list_species
 

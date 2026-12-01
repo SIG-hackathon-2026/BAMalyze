@@ -45,6 +45,16 @@ docker run --rm bamalyze --help
 
 > `--user $(id -u):$(id -g)` zorgt dat het rapport op Linux met jouw rechten wordt geschreven. Op Docker Desktop (macOS en Windows) kun je het weglaten. Alle paden die je meegeeft moeten binnen de gekoppelde map liggen.
 
+## Genoomviewer (IGV)
+
+Het rapport bevat een ingebouwde IGV-viewer (igv.js) om de reads zelf te bekijken. Klik in *Depth langs het contig* op een positie, of op een regio in de BED-tabel, en de viewer springt erheen.
+
+Het rapport blijft één los HTML-bestand. Een browser mag vanaf schijf niet zelf andere bestanden openen, dus **sleep je de `.bam` en de index (`.bai`/`.csi`) samen op de kaart *Genoomviewer*** (of kies ze met de knop). igv.js leest daarna alleen de stukken van de BAM die in beeld zijn; er wordt niets geüpload.
+
+Delen kan zonder server: stuur het HTML-bestand samen met de `.bam` en de index. De ontvanger opent het rapport en sleept de BAM en index op de kaart.
+
+Heeft de ontvanger de BAM niet, of wil je de viewer niet, gebruik dan `--no-igv`. Het rapport bevat dan geen genoomviewer (ook geen lege kaart) en is ongeveer 1,5 MB kleiner.
+
 ## Vergelijking met qc.watch
 
 Geef de soort op zoals hij op qc.watch staat. Met `--reference` (de FASTA waarop gemapt is) wordt ook het GC-gehalte vergeleken:
@@ -121,6 +131,7 @@ bamalyze sample.bam -o sample.coverage.html
 | `--qc-scheme` | QC-schema van qc.watch | `qualibact-v1.0` |
 | `--qc-dir` | Map met lokaal opgeslagen qc.watch-CSV's (offline) | – |
 | `--list-species` | Toon de soorten op qc.watch en stop | – |
+| `--no-igv` | Laat de genoomviewer (IGV) weg; rapport ~1,5 MB kleiner | aan |
 
 Met `--tsv-prefix` worden ook `<prefix>.summary.tsv` (assemblage- en read-statistieken) en `<prefix>.qcwatch.tsv` geschreven.
 
@@ -142,6 +153,7 @@ De code staat in het pakket `src/bamalyze/`. Elke module heeft één taak:
 | `report.py` | De JSON voor het rapport opbouwen en de HTML schrijven |
 | `templates/report.html` | Opmaak en grafieken van het rapport (HTML, CSS en JavaScript) |
 | `tsv.py` | TSV-exports (`--tsv-prefix`) |
+| `vendor/igv.min.js` | igv.js 3.8.10 (MIT, zie `vendor/IGV-LICENSE`), wordt in het rapport ingebouwd |
 
 `bam_depth_report.py` in de hoofdmap start dezelfde CLI, zodat bestaande opdrachten blijven werken.
 

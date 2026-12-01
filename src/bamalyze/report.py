@@ -1,13 +1,16 @@
 """HTML report: assembles the report data and renders the self-contained HTML page.
 
 The page layout, styling and charts live in ``templates/report.html``. Python only
-injects a JSON payload (built by :func:`build_report_data`) and the page title.
+injects a JSON payload (built by :func:`build_report_data`), the page title and the
+bundled igv.js (``vendor/igv.min.js``, MIT) for the genome viewer, so the report
+stays a single offline file.
 """
 
 import datetime
 import html
 import json
 import os
+import re
 import time
 from functools import cache
 from importlib.resources import files
@@ -29,12 +32,13 @@ def default_output_path(bam_path: str) -> str:
     return os.path.splitext(os.path.basename(bam_path))[0] + ".coverage.html"
 
 
-def build_report_data(result: AnalysisResult, now: datetime.datetime | None = None) -> dict[str, Any]:
+def build_report_data(result: AnalysisResult, now: datetime.datetime | None = None, igv: bool = True) -> dict[str, Any]:
     """Build the JSON payload consumed by the report template.
 
     Args:
         result: The analysis result.
         now: Timestamp shown as generation time (defaults to the current time).
+        igv: Include the genome viewer. Without it the report has no IGV card and no igv.js.
     """
     config = result.config
     summary = result.genome_summary
@@ -81,6 +85,9 @@ def build_report_data(result: AnalysisResult, now: datetime.datetime | None = No
         "reads": result.read_stats,
         "qc": result.qc,
         "qc_error": result.qc_error,
+        # File names the genome viewer asks the user to choose (a page on disk cannot open them itself);
+        # None leaves the viewer out of the report entirely.
+        "igv": {"bam": os.path.basename(config.bam), "index": os.path.basename(result.index_path)} if igv else None,
     }
     data["meta"]["runtime_s"] = round(time.time() - result.started_at, 1)
     return data
@@ -92,6 +99,13 @@ def load_template() -> str:
     return files("bamalyze").joinpath("templates/report.html").read_text(encoding="utf-8")
 
 
+@cache
+def load_igv_js() -> str:
+    """The bundled igv.js; ``</script`` is escaped so it can be inlined in a ``<script>`` element."""
+    js = files("bamalyze").joinpath("vendor/igv.min.js").read_text(encoding="utf-8")
+    return js.replace("</script", "<\\/script")
+
+
 def render_html(data: dict[str, Any]) -> str:
     """Render the report: embed *data* as JSON and set the page title.
 
@@ -100,7 +114,13 @@ def render_html(data: dict[str, Any]) -> str:
     """
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    return load_template().replace("__TITLE__", html.escape(data["meta"]["title"])).replace("__DATA__", payload)
+    values = {
+        "__TITLE__": html.escape(data["meta"]["title"]),
+        "__DATA__": payload,
+        "__IGV_JS__": load_igv_js() if data["igv"] else "",
+    }
+    # One pass, so text inserted for one placeholder is never scanned for another.
+    return re.sub(r"__(?:TITLE|DATA|IGV_JS)__", lambda m: values[m.group(0)], load_template())
 
 
 def write_report(path: str, data: dict[str, Any]) -> None:
