@@ -16,7 +16,7 @@ import os
 import re
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from bamalyze import __version__
@@ -38,6 +38,15 @@ QC_METRICS: tuple[tuple[str, str, str], ...] = (
     ("GC_Content", "GC-gehalte", "%"),
 )
 """Metrics compared against qc.watch, in report order."""
+
+LOWER_BOUND_ONLY: frozenset[str] = frozenset({"longest"})
+"""Metrics judged only on their lower limits.
+
+qc.watch publishes no threshold for the longest contig, so the two-sided outlier limits
+from ``summary.csv`` are used. Those describe mostly fragmented short-read assemblies;
+a longer longest contig (up to a complete chromosome) means a *better* assembly, so only
+a too-short longest contig is flagged. qc.watch itself treats N50 the same way.
+"""
 
 Fetch = Callable[[str], str]
 
@@ -88,6 +97,10 @@ class Thresholds:
         if self.warn_hi is not None and value > self.warn_hi:
             return "WARN"
         return "PASS"
+
+    def lower_only(self) -> "Thresholds":
+        """The same thresholds without the upper limits."""
+        return replace(self, fail_hi=None, warn_hi=None)
 
 
 @dataclass(frozen=True)
@@ -246,7 +259,8 @@ def compare_metrics(reference: QcReference, assembly: Mapping[str, Any], gc_pct:
 
     Returns:
         One row per metric in :data:`QC_METRICS` that qc.watch knows, with the sample
-        value, the species median/min/max, the thresholds and the status.
+        value, the species median/min/max, the thresholds and the status. For metrics in
+        :data:`LOWER_BOUND_ONLY` the upper thresholds are omitted.
     """
     values = {
         "Genome_Size": assembly["size"],
@@ -262,6 +276,8 @@ def compare_metrics(reference: QcReference, assembly: Mapping[str, Any], gc_pct:
         if thresholds is None and distribution is None:
             continue
         thresholds = thresholds or Thresholds()
+        if metric in LOWER_BOUND_ONLY:
+            thresholds = thresholds.lower_only()
         value = values.get(metric)
         rows.append(
             {

@@ -66,11 +66,13 @@ Wat er vergeleken wordt:
 | Genoomgrootte | som van de contiglengtes in de header | `Genome_Size` |
 | N50 | N50 van de contigs in de header | `N50` |
 | Aantal contigs | aantal contigs in de header | `no_of_contigs` |
-| Langste contig | langste contig in de header | `longest` |
+| Langste contig | langste contig in de header | `longest` (alleen ondergrens, zie hieronder) |
 | GC-gehalte | uit `--reference` | `GC_Content` |
 | Coverage t.o.v. verwacht genoom | gedekte basen (≥1×) en uitgelijnde basen ÷ mediane genoomgrootte van de soort | `Genome_Size` (mediaan) |
 
 De drempels komen uit `https://static.qualibact.org/static/species/<Soort>/qualibact-v1.0/` en worden tijdens het draaien opgehaald, dus de container heeft internet nodig. Werk je offline, download dan `<Soort>_metrics.csv` en `summary.csv` vooraf en geef de map op met `--qc-dir`.
+
+qc.watch geeft geen drempel voor de langste contig. BAMalyze gebruikt daarom de statistische grenzen uit `summary.csv`, maar alleen de **ondergrenzen**: een korte langste contig wijst op een versnipperde assemblage. Een langere langste contig, tot en met een compleet chromosoom, is juist beter en geeft geen WARN of FAIL. Bij N50 en het aantal contigs past qc.watch zelf ook maar één kant toe.
 
 > De vergelijking van genoomgrootte, N50 en het aantal contigs is alleen zinvol als de reads gemapt zijn op een **assemblage van hetzelfde sample**. Bij mapping op een externe referentie zijn vooral de coverage-cijfers t.o.v. het verwachte genoom informatief.
 

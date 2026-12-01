@@ -128,3 +128,30 @@ def test_build_comparison_warns_about_size_and_bed_mode(qc_dir):
     assert len(qc["warnings"]) == 2
     assert "veel groter of kleiner" in qc["warnings"][0]
     assert "--bed" in qc["warnings"][1]
+
+
+def test_lower_only_drops_upper_limits():
+    thresholds = Thresholds(fail_lo=1, warn_lo=2, warn_hi=8, fail_hi=9).lower_only()
+    assert thresholds == Thresholds(fail_lo=1, warn_lo=2, warn_hi=None, fail_hi=None)
+    assert thresholds.status(1_000) == "PASS"
+    assert thresholds.status(0) == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("longest", "status"),
+    [
+        (5_078_532, "PASS"),  # complete chromosome: far above the old upper FAIL limit
+        (347_604, "PASS"),  # species median
+        (80_000, "WARN"),  # below WARN_LOWER (86,643)
+        (50_000, "FAIL"),  # below FINAL_LOWER (76,416.13)
+    ],
+)
+def test_longest_contig_is_judged_on_lower_limits_only(qc_dir, longest, status):
+    reference = qcwatch.load_qc_reference("Escherichia coli", qc_dir=str(qc_dir))
+    rows = {row["metric"]: row for row in qcwatch.compare_metrics(reference, {**ASSEMBLY, "longest": longest}, None)}
+    row = rows["longest"]
+    assert row["status"] == status
+    assert row["fail_hi"] is None and row["warn_hi"] is None
+    assert row["fail_lo"] == pytest.approx(76416.13) and row["warn_lo"] == 86643.0
+    # other metrics keep both limits
+    assert rows["Genome_Size"]["fail_hi"] == 6300000

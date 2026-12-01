@@ -15,7 +15,7 @@ The package is organised by responsibility:
 * :mod:`bamalyze.tsv` – tab-separated exports.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = ["__version__", "main"]
 
