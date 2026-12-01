@@ -7,3 +7,5 @@
 *.html
 *.tsv
 tests/data
+.venv
+dist

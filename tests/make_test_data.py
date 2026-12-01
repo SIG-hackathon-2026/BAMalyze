@@ -14,6 +14,7 @@ Inhoud:
 Daarnaast ecoli_like.bam + ecoli_like.fasta: een nagebootste E. coli-assemblage met
 long reads, om N50/N90 en de vergelijking met qc.watch te testen.
 """
+
 import os
 import random
 import sys
@@ -26,7 +27,7 @@ random.seed(1)
 
 READ_LEN = 150
 contigs = [("chr1", 2_000_000), ("chr2", 1_200_000), ("chrM", 16_569), ("chrUn_empty", 50_000)]
-header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": n, "LN": l} for n, l in contigs]}
+header = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": n, "LN": ln} for n, ln in contigs]}
 
 unsorted = os.path.join(out_dir, "unsorted.bam")
 bam = os.path.join(out_dir, "test.bam")
@@ -89,13 +90,16 @@ names = [f"contig_{i + 1}" for i in range(len(sizes))]
 
 fasta = os.path.join(out_dir, "ecoli_like.fasta")
 with open(fasta, "w") as fh:
-    for name, ln in zip(names, sizes):
+    for name, ln in zip(names, sizes, strict=True):
         seq = "".join(rng.choices("ACGT", weights=(24.7, 25.3, 25.3, 24.7), k=ln))
         fh.write(f">{name}\n")
         for i in range(0, ln, 80):
-            fh.write(seq[i:i + 80] + "\n")
+            fh.write(seq[i : i + 80] + "\n")
 
-hdr2 = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": n, "LN": l} for n, l in zip(names, sizes)]}
+hdr2 = {
+    "HD": {"VN": "1.6", "SO": "coordinate"},
+    "SQ": [{"SN": n, "LN": ln} for n, ln in zip(names, sizes, strict=True)],
+}
 unsorted2 = os.path.join(out_dir, "unsorted2.bam")
 bam2 = os.path.join(out_dir, "ecoli_like.bam")
 with pysam.AlignmentFile(unsorted2, "wb", header=hdr2) as out:

@@ -1,0 +1,43 @@
+[project]
+name = "bamalyze"
+version = "1.1.0"
+description = "Sequencing depth & coverage HTML report from an indexed BAM file, with qc.watch comparison"
+readme = "README.md"
+authors = [
+    { name = "MarkStreek", email = "mvdstreek2003@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+    "pysam>=0.22",
+]
+
+[project.scripts]
+bamalyze = "bamalyze:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Dutch text and typographic characters (–, ≥, …) are intended
+
+[tool.ruff.lint.isort]
+known-first-party = ["bamalyze", "helpers"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/helpers.py" = ["E501"]  # verbatim CSV excerpts
