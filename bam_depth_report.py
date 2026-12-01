@@ -12,11 +12,19 @@ Voorbeelden
     python bam_depth_report.py sample.bam -i sample.bam.bai -o rapport.html
     python bam_depth_report.py sample.bam --bed targets.bed -q 20 -p 8
     python bam_depth_report.py sample.bam --contigs chr1,chr2,chrX --thresholds 1,10,30,100
+    python bam_depth_report.py sample.bam --species "Escherichia coli" --reference ref.fasta
+    python bam_depth_report.py --list-species
 
 Vereisten: Python 3.8+, pysam, numpy   (pip install pysam numpy)
 """
 
 import argparse
+import csv
+import gzip
+import io
+import re
+import urllib.error
+import urllib.request
 import datetime
 import html
 import json
@@ -33,12 +41,18 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("pysam is niet geïnstalleerd. Installeer met:  pip install pysam numpy")
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # Zelfde standaardfilter als `samtools depth`: unmapped, secondary, QC-fail, duplicate
 FLAG_UNMAP, FLAG_SECONDARY, FLAG_QCFAIL, FLAG_DUP = 0x4, 0x100, 0x200, 0x400
 DEFAULT_EXCLUDE = FLAG_UNMAP | FLAG_SECONDARY | FLAG_QCFAIL | FLAG_DUP
+FLAG_SUPPLEMENTARY = 0x800
 MAX_REGIONS_IN_HTML = 1000
+
+# qc.watch / QualiBact: drempels per bacteriesoort
+QC_SPECIES_INDEX = "https://www.qc.watch/species/"
+QC_SPECIES_PAGE = "https://www.qc.watch/{genus}/{sp}/"
+QC_DATA_BASE = "https://static.qualibact.org/static/species/{sp}/{scheme}/"
 
 
 # --------------------------------------------------------------------------- #
@@ -49,7 +63,7 @@ def parse_args(argv=None):
         description="Maak een HTML-rapport met depth en coverage uit een BAM + index.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("bam", help="Gesorteerd BAM-bestand")
+    p.add_argument("bam", nargs="?", help="Gesorteerd BAM-bestand")
     p.add_argument("-i", "--index", help="BAM-index (.bai/.csi). Standaard wordt naast de BAM gezocht.")
     p.add_argument("-o", "--output", help="Uitvoer HTML (standaard: <bam>.coverage.html)")
     p.add_argument("-b", "--bed", help="BED-bestand met doelregio's (bv. exoom/panel). "
@@ -75,8 +89,20 @@ def parse_args(argv=None):
                    help="Venstergrootte (bp) voor het verwerken; bepaalt geheugengebruik")
     p.add_argument("--tsv-prefix", help="Schrijf ook TSV-tabellen: <prefix>.contigs.tsv (+ .regions.tsv bij --bed)")
     p.add_argument("--title", help="Titel van het rapport")
+    qc = p.add_argument_group("vergelijking met qc.watch (bacteriële genomen)")
+    qc.add_argument("-s", "--species",
+                    help='Soortnaam zoals op qc.watch, bv. "Escherichia coli" of Escherichia_coli')
+    qc.add_argument("--qc-scheme", default="qualibact-v1.0", help="QC-schema van qc.watch")
+    qc.add_argument("--qc-dir", help="Map met lokaal opgeslagen <Soort>_metrics.csv en summary.csv "
+                                     "(voor gebruik zonder internet)")
+    qc.add_argument("-r", "--reference", help="Referentie-FASTA (optioneel, .gz mag) om het GC-percentage te bepalen")
+    qc.add_argument("--list-species", action="store_true", help="Toon de soorten op qc.watch en stop")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = p.parse_args(argv)
+    if args.list_species:
+        return args
+    if not args.bam:
+        p.error("geef een BAM-bestand op")
 
     try:
         thr = sorted({int(x) for x in args.thresholds.split(",") if x.strip()})
@@ -176,23 +202,29 @@ def _init_worker(bam_path, index_path, opts):
     _W["opts"] = opts
 
 
-def window_depth(bam, contig, ws, we, excl, minq):
-    """Depth per positie in [ws, we) op basis van de aligned blocks (M/=/X) van reads."""
+def window_depth(bam, contig, ws, we, excl, minq, count_from):
+    """Depth per positie in [ws, we) op basis van de aligned blocks (M/=/X) van reads.
+
+    Geeft ook de leeslengtes terug van reads die op of na `count_from` beginnen,
+    zodat elke read maar één keer wordt geteld (supplementary alignments niet).
+    """
     n = we - ws
-    starts, ends = [], []
+    starts, ends, lens = [], [], []
     for r in bam.fetch(contig, ws, we):
         if r.flag & excl or r.mapping_quality < minq:
             continue
+        if r.reference_start >= count_from and not r.flag & FLAG_SUPPLEMENTARY:
+            lens.append(r.infer_read_length() or 0)
         for s, e in r.get_blocks():
             if e <= ws or s >= we:
                 continue
             starts.append(s if s > ws else ws)
             ends.append(e if e < we else we)
     if not starts:
-        return np.zeros(n, dtype=np.int64)
+        return np.zeros(n, dtype=np.int64), lens
     diff = (np.bincount(np.asarray(starts, dtype=np.int64) - ws, minlength=n + 1)
             - np.bincount(np.asarray(ends, dtype=np.int64) - ws, minlength=n + 1))
-    return np.cumsum(diff[:n])
+    return np.cumsum(diff[:n]), lens
 
 
 def process_contig(task):
@@ -208,6 +240,7 @@ def process_contig(task):
     bin_cnt = np.zeros(nbins, dtype=np.int64)
     dsum = dsq = 0.0
     dmax = 0
+    rl_hist = np.zeros(1, dtype=np.int64)  # histogram van leeslengtes
 
     nreg = len(regions)
     reg_sum = np.zeros(nreg, dtype=np.float64)
@@ -224,7 +257,13 @@ def process_contig(task):
             if mapped == 0:
                 depth = np.zeros(we - ws, dtype=np.int64)
             else:
-                depth = window_depth(bam, name, ws, we, o["exclude_flags"], o["min_mapq"])
+                count_from = -1 if ws == istart else ws
+                depth, lens = window_depth(bam, name, ws, we, o["exclude_flags"], o["min_mapq"], count_from)
+                if lens:
+                    b = np.bincount(np.asarray(lens, dtype=np.int64))
+                    if b.size > rl_hist.size:
+                        rl_hist = np.pad(rl_hist, (0, b.size - rl_hist.size))
+                    rl_hist[:b.size] += b
 
             hist += np.bincount(np.minimum(depth, maxd), minlength=maxd + 1)
             df = depth.astype(np.float64)
@@ -251,7 +290,7 @@ def process_contig(task):
     return {
         "name": name, "hist": hist, "sum": dsum, "sumsq": dsq, "max": dmax,
         "binsize": binsize, "bin_sum": bin_sum, "bin_cnt": bin_cnt,
-        "reg_sum": reg_sum, "reg_min": reg_min, "reg_ge": reg_ge,
+        "reg_sum": reg_sum, "reg_min": reg_min, "reg_ge": reg_ge, "rl_hist": rl_hist,
     }
 
 
@@ -281,6 +320,172 @@ def hist_stats(hist, dsum, dsq, dmax, thresholds):
     }
 
 
+def nx_lengths(lengths, fractions=(0.5, 0.9)):
+    """N50/N90 en L50/L90 van een lijst lengtes (bv. contigs)."""
+    ls = sorted((int(x) for x in lengths if x > 0), reverse=True)
+    total = sum(ls)
+    out = {}
+    for f in fractions:
+        acc, n_val, l_val = 0, 0, 0
+        for i, x in enumerate(ls, 1):
+            acc += x
+            if acc >= f * total:
+                n_val, l_val = x, i
+                break
+        out[f] = (n_val, l_val)
+    return out
+
+
+def nx_hist(hist, fractions=(0.5, 0.9)):
+    """N50/N90 uit een histogram van leeslengtes (index = lengte)."""
+    lengths = np.arange(hist.size, dtype=np.float64)
+    bases = lengths * hist
+    total = bases.sum()
+    out = {}
+    if total <= 0:
+        return {f: 0 for f in fractions}
+    cum_from_top = np.cumsum(bases[::-1])[::-1]  # basen in reads met lengte >= L
+    for f in fractions:
+        idx = np.nonzero(cum_from_top >= f * total)[0]
+        out[f] = int(idx[-1]) if idx.size else 0
+    return out
+
+
+def fasta_gc(path, wanted=None):
+    """GC-percentage (over A/C/G/T) en lengtes per sequentie uit een FASTA-bestand."""
+    opener = gzip.open if path.endswith(".gz") else open
+    gc = at = 0
+    seq_len, name, lens = 0, None, {}
+    tab = bytes.maketrans(b"acgtn", b"ACGTN")
+    with opener(path, "rb") as fh:
+        for line in fh:
+            if line.startswith(b">"):
+                if name is not None:
+                    lens[name] = seq_len
+                name = line[1:].split()[0].decode() if line[1:].split() else ""
+                seq_len = 0
+                continue
+            if wanted is not None and name not in wanted:
+                continue
+            line = line.strip().translate(tab)
+            seq_len += len(line)
+            g, c = line.count(b"G"), line.count(b"C")
+            gc += g + c
+            at += line.count(b"A") + line.count(b"T")
+    if name is not None:
+        lens[name] = seq_len
+    return (100.0 * gc / (gc + at) if gc + at else None), lens
+
+
+# --------------------------------------------------------------------------- #
+# qc.watch (QualiBact)
+# --------------------------------------------------------------------------- #
+def _http_get(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": f"BAMalyze/{__version__}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8")
+
+
+def species_key(name):
+    sp = re.sub(r"\s+", "_", name.strip())
+    return sp[:1].upper() + sp[1:]
+
+
+def list_species():
+    page = _http_get(QC_SPECIES_INDEX)
+    names = sorted(set(m.replace("_", " ") for m in re.findall(r'href="/[A-Z][a-z]+/([A-Z][A-Za-z]+_[^"/]+)/"', page)))
+    return names
+
+
+def _num(x):
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def load_qc_reference(species, scheme, qc_dir=None):
+    """Haal drempels (metrics.csv) en verdelingen (summary.csv) op voor een soort."""
+    sp = species_key(species)
+    files = {"metrics": f"{sp}_metrics.csv", "summary": "summary.csv"}
+    texts = {}
+    for key, fname in files.items():
+        if qc_dir:
+            path = os.path.join(qc_dir, fname)
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"{path} niet gevonden")
+            with open(path, encoding="utf-8") as fh:
+                texts[key] = fh.read()
+        else:
+            texts[key] = _http_get(QC_DATA_BASE.format(sp=sp, scheme=scheme) + fname)
+
+    thresholds = {}
+    for row in csv.DictReader(io.StringIO(texts["metrics"])):
+        thresholds[row["metric"]] = {
+            "fail_lo": _num(row.get("FINAL_lower")), "fail_hi": _num(row.get("FINAL_upper")),
+            "warn_lo": _num(row.get("WARN_lower")), "warn_hi": _num(row.get("WARN_upper")),
+        }
+    summary, n_genomes = {}, None
+    for row in csv.DictReader(io.StringIO(texts["summary"])):
+        metric = "no_of_contigs" if row["metric"] == "number" else row["metric"]
+        summary[metric] = {k: _num(row.get(k)) for k in ("median", "mean", "min", "max", "q1", "q3")}
+        summary[metric]["thr"] = {
+            "fail_lo": _num(row.get("FINAL_LOWER")), "fail_hi": _num(row.get("FINAL_UPPER")),
+            "warn_lo": _num(row.get("WARN_LOWER")), "warn_hi": _num(row.get("WARN_UPPER")),
+        }
+        n_genomes = n_genomes or _num(row.get("count"))
+    return {
+        "species": sp.replace("_", " "), "scheme": scheme,
+        "url": QC_SPECIES_PAGE.format(genus=sp.split("_")[0], sp=sp),
+        "data_url": None if qc_dir else QC_DATA_BASE.format(sp=sp, scheme=scheme),
+        "n_genomes": int(n_genomes) if n_genomes else None,
+        "thresholds": thresholds, "summary": summary,
+    }
+
+
+def qc_status(v, t):
+    if v is None:
+        return None
+    if t.get("fail_lo") is not None and v < t["fail_lo"]:
+        return "FAIL"
+    if t.get("fail_hi") is not None and v > t["fail_hi"]:
+        return "FAIL"
+    if t.get("warn_lo") is not None and v < t["warn_lo"]:
+        return "WARN"
+    if t.get("warn_hi") is not None and v > t["warn_hi"]:
+        return "WARN"
+    return "PASS"
+
+
+QC_METRICS = [  # (metric op qc.watch, label, eenheid)
+    ("Genome_Size", "Genoomgrootte (referentie)", "bp"),
+    ("N50", "N50 contigs", "bp"),
+    ("no_of_contigs", "Aantal contigs", "n"),
+    ("longest", "Langste contig", "bp"),
+    ("GC_Content", "GC-gehalte", "%"),
+]
+
+
+def compare_qc(ref, assembly, gc_pct):
+    values = {"Genome_Size": assembly["size"], "N50": assembly["n50"], "no_of_contigs": assembly["n_contigs"],
+              "longest": assembly["longest"], "GC_Content": gc_pct}
+    rows = []
+    for metric, label, unit in QC_METRICS:
+        summ = ref["summary"].get(metric, {})
+        thr = ref["thresholds"].get(metric) or summ.get("thr")
+        if not thr and not summ:
+            continue
+        v = values.get(metric)
+        rows.append({
+            "metric": metric, "label": label, "unit": unit, "value": v,
+            "median": summ.get("median"), "min": summ.get("min"), "max": summ.get("max"),
+            **(thr or {}), "status": qc_status(v, thr or {}),
+            "note": "geef --reference op" if v is None and metric == "GC_Content" else None,
+        })
+    return rows
+
+
 def r(x, nd=2):
     if x is None or (isinstance(x, float) and not math.isfinite(x)):
         return None
@@ -292,9 +497,33 @@ def r(x, nd=2):
 # --------------------------------------------------------------------------- #
 def main(argv=None):
     args = parse_args(argv)
+    if args.list_species:
+        try:
+            names = list_species()
+        except (urllib.error.URLError, OSError) as e:
+            sys.exit(f"Kon de soortenlijst van {QC_SPECIES_INDEX} niet ophalen: {e}")
+        print("\n".join(names))
+        print(f"{len(names)} soorten op {QC_SPECIES_INDEX}", file=sys.stderr)
+        return 0
     t0 = time.time()
     if not os.path.exists(args.bam):
         sys.exit(f"BAM niet gevonden: {args.bam}")
+    if args.reference and not os.path.exists(args.reference):
+        sys.exit(f"Referentie-FASTA niet gevonden: {args.reference}")
+
+    # Referentiewaarden van qc.watch eerst ophalen, zodat een tikfout in de soortnaam direct opvalt
+    qc_ref, qc_error = None, None
+    if args.species:
+        try:
+            qc_ref = load_qc_reference(args.species, args.qc_scheme, args.qc_dir)
+            print(f"qc.watch-referentie geladen: {qc_ref['species']} ({args.qc_scheme})", file=sys.stderr)
+        except urllib.error.HTTPError as e:
+            qc_error = (f"Soort '{args.species}' niet gevonden op qc.watch (HTTP {e.code}). "
+                        f"Bekijk de geldige namen met --list-species.")
+        except (urllib.error.URLError, OSError, KeyError, csv.Error) as e:
+            qc_error = f"Kon qc.watch-gegevens voor '{args.species}' niet laden: {e}"
+        if qc_error:
+            print("Waarschuwing: " + qc_error, file=sys.stderr)
     index = find_index(args.bam, args.index)
 
     bam = pysam.AlignmentFile(args.bam, "rb", index_filename=index)
@@ -386,6 +615,72 @@ def main(argv=None):
         })
     g = hist_stats(g_hist, g_sum, g_sq, g_max, thr)
 
+    # ---- Leeslengte (N50/N90) ---------------------------------------------------
+    rl = np.zeros(1, dtype=np.int64)
+    for c in contigs:
+        h = results[c]["rl_hist"]
+        if h.size > rl.size:
+            rl = np.pad(rl, (0, h.size - rl.size))
+        rl[:h.size] += h
+    n_reads = int(rl.sum())
+    read_bases = float((np.arange(rl.size) * rl).sum())
+    rnx = nx_hist(rl)
+    read_stats = {
+        "n": n_reads, "bases": read_bases,
+        "mean": r(read_bases / n_reads, 1) if n_reads else None,
+        "n50": rnx[0.5], "n90": rnx[0.9],
+        "max": int(np.nonzero(rl)[0][-1]) if n_reads else 0,
+        "min": int(np.nonzero(rl)[0][0]) if n_reads else 0,
+    }
+
+    # ---- Referentie / assemblage uit de BAM-header ---------------------------------
+    all_lengths = list(lengths.values())
+    anx = nx_lengths(all_lengths)
+    gc_pct, gc_note = None, None
+    if args.reference:
+        print(f"GC-gehalte bepalen uit {args.reference}…", file=sys.stderr)
+        gc_pct, fa_lens = fasta_gc(args.reference)
+        common = set(fa_lens) & set(lengths)
+        if not common:
+            gc_note = "Geen enkele sequentienaam uit de FASTA komt voor in de BAM-header; controleer de referentie."
+        elif any(fa_lens[c] != lengths[c] for c in common) or len(common) < len(lengths):
+            gc_note = "De FASTA wijkt af van de BAM-header (andere namen of lengtes); GC is berekend over de hele FASTA."
+        if gc_note:
+            print("Waarschuwing: " + gc_note, file=sys.stderr)
+    assembly = {
+        "size": int(sum(all_lengths)), "n_contigs": len(all_lengths), "longest": int(max(all_lengths)),
+        "n50": anx[0.5][0], "l50": anx[0.5][1], "n90": anx[0.9][0], "l90": anx[0.9][1],
+        "gc": r(gc_pct, 2), "gc_note": gc_note,
+    }
+
+    # ---- Vergelijking met qc.watch ------------------------------------------------------
+    qc = None
+    if qc_ref:
+        rows = compare_qc(qc_ref, assembly, assembly["gc"])
+        exp_size = (qc_ref["summary"].get("Genome_Size") or {}).get("median")
+        cov = None
+        if exp_size and args.bed is None:
+            covered = g["bases"] - int(g_hist[0])
+            cov = {
+                "expected_size": exp_size,
+                "covered_bp": covered,
+                "breadth_vs_expected": r(100.0 * covered / exp_size),
+                "depth_vs_expected": r(g_sum / exp_size),
+                "ref_vs_expected": r(100.0 * assembly["size"] / exp_size),
+            }
+        warnings = []
+        if exp_size and not 0.5 <= assembly["size"] / exp_size <= 2:
+            warnings.append(f"De referentie ({assembly['size']:,} bp) is veel groter of kleiner dan de verwachte "
+                            f"genoomgrootte van {qc_ref['species']} ({exp_size:,.0f} bp). "
+                            f"Klopt de soort, en is de referentie een bacterieel genoom?")
+        if args.bed:
+            warnings.append("Met --bed wordt de coverage t.o.v. het verwachte genoom niet berekend.")
+        qc = {k: qc_ref[k] for k in ("species", "scheme", "url", "data_url", "n_genomes")}
+        qc.update({"rows": rows, "coverage": cov, "warnings": warnings})
+        for w in warnings:
+            print("Waarschuwing: " + w, file=sys.stderr)
+        qc["counts"] = {st: sum(1 for x in rows if x["status"] == st) for st in ("PASS", "WARN", "FAIL")}
+
     # Depth-profielen voor de langste contigs
     plot_contigs = sorted(contigs, key=lambda c: -results[c]["hist"].sum())[:args.max_plot_contigs]
     plot_set = set(plot_contigs)
@@ -424,7 +719,7 @@ def main(argv=None):
         }
 
     if args.tsv_prefix:
-        write_tsv(args.tsv_prefix, thr, contig_rows, region_rows)
+        write_tsv(args.tsv_prefix, thr, contig_rows, region_rows, assembly, read_stats, qc)
 
     # Histogram inkorten tot de laatste niet-lege depth
     nz = np.nonzero(g_hist)[0]
@@ -467,6 +762,10 @@ def main(argv=None):
         "tracks": tracks,
         "regions": region_rows[:MAX_REGIONS_IN_HTML],
         "region_summary": region_summary,
+        "assembly": assembly,
+        "reads": read_stats,
+        "qc": qc,
+        "qc_error": qc_error,
     }
     data["meta"]["runtime_s"] = round(time.time() - t0, 1)
 
@@ -482,11 +781,25 @@ def main(argv=None):
     print(f"Gemiddelde depth: {s['mean']}x   mediaan: {s['median']}x", file=sys.stderr)
     for t, pc in zip(thr, s["pct_ge"]):
         print(f"  ≥{t}x: {pc:.2f}%", file=sys.stderr)
+    print(f"Referentie: {assembly['size']:,} bp in {assembly['n_contigs']} contigs, "
+          f"N50 {assembly['n50']:,} bp, N90 {assembly['n90']:,} bp", file=sys.stderr)
+    if read_stats["n"]:
+        print(f"Reads: {read_stats['n']:,}, leeslengte N50 {read_stats['n50']:,} bp, N90 {read_stats['n90']:,} bp",
+              file=sys.stderr)
+    if qc:
+        print(f"qc.watch ({qc['species']}):", file=sys.stderr)
+        for row in qc["rows"]:
+            v = "–" if row["value"] is None else f"{row['value']:,}"
+            print(f"  {row['label']:<28} {v:>14}   {row['status'] or 'n.v.t.'}", file=sys.stderr)
+        if qc["coverage"]:
+            c = qc["coverage"]
+            print(f"  Coverage t.o.v. verwacht genoom: {c['breadth_vs_expected']}% gedekt, "
+                  f"~{c['depth_vs_expected']}x depth", file=sys.stderr)
     print(f"Rapport geschreven naar: {out}  ({data['meta']['runtime_s']} s)", file=sys.stderr)
     return 0
 
 
-def write_tsv(prefix, thr, contig_rows, region_rows):
+def write_tsv(prefix, thr, contig_rows, region_rows, assembly, read_stats, qc):
     thr_cols = [f"pct_ge_{t}x" for t in thr]
     with open(prefix + ".contigs.tsv", "w") as fh:
         fh.write("\t".join(["contig", "length", "analysed_bp", "mapped_reads", "mean_depth",
@@ -501,8 +814,24 @@ def write_tsv(prefix, thr, contig_rows, region_rows):
             for x in sorted(region_rows, key=lambda x: (x["contig"], x["start"])):
                 fh.write("\t".join(map(str, [x["contig"], x["start"], x["end"], x["name"], x["length"],
                                              x["mean"], x["min"]] + x["pct_ge"])) + "\n")
-    print(f"TSV geschreven: {prefix}.contigs.tsv" + (f", {prefix}.regions.tsv" if region_rows else ""),
-          file=sys.stderr)
+    with open(prefix + ".summary.tsv", "w") as fh:
+        fh.write("metric\tvalue\n")
+        for k in ("size", "n_contigs", "longest", "n50", "l50", "n90", "l90", "gc"):
+            fh.write(f"assembly_{k}\t{assembly[k]}\n")
+        for k in ("n", "bases", "mean", "n50", "n90", "min", "max"):
+            fh.write(f"reads_{k}\t{read_stats[k]}\n")
+    if qc:
+        with open(prefix + ".qcwatch.tsv", "w") as fh:
+            fh.write("species\tmetric\tvalue\tspecies_median\tfail_below\twarn_below\twarn_above\tfail_above\tstatus\n")
+            for x in qc["rows"]:
+                fh.write("\t".join("" if v is None else str(v) for v in (
+                    qc["species"], x["metric"], x["value"], x["median"], x.get("fail_lo"), x.get("warn_lo"),
+                    x.get("warn_hi"), x.get("fail_hi"), x["status"])) + "\n")
+            if qc["coverage"]:
+                for k, v in qc["coverage"].items():
+                    fh.write(f"{qc['species']}\t{k}\t{v}\t\t\t\t\t\t\n")
+    names = [".contigs.tsv", ".summary.tsv"] + ([".regions.tsv"] if region_rows else []) + ([".qcwatch.tsv"] if qc else [])
+    print("TSV geschreven: " + ", ".join(prefix + n for n in names), file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- #
@@ -531,6 +860,8 @@ HTML_TEMPLATE = r"""<!doctype html>
   --series: #257de0; --series-fill: rgba(37,125,224,0.14); --series-hover: #1b64be;
   --ref: #f47230;
   --good: #006c10; --warn-bg: #fff4d6; --bad: #c22e2f;
+  --st-good: #0aac23; --st-warn: #fbb315; --st-crit: #dc3c3d;
+  --z-pass: rgba(10,172,35,0.16); --z-warn: rgba(251,179,21,0.30); --z-fail: rgba(220,60,61,0.18);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -541,6 +872,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     --series: #338ced; --series-fill: rgba(51,140,237,0.20); --series-hover: #6aabf1;
     --ref: #e76624;
     --good: #53c556; --warn-bg: #3a2f10; --bad: #eb6263;
+    --z-pass: rgba(10,172,35,0.22); --z-warn: rgba(251,179,21,0.26); --z-fail: rgba(220,60,61,0.26);
   }
 }
 :root[data-theme="dark"] {
@@ -551,8 +883,10 @@ HTML_TEMPLATE = r"""<!doctype html>
   --series: #338ced; --series-fill: rgba(51,140,237,0.20); --series-hover: #6aabf1;
   --ref: #e76624;
   --good: #53c556; --warn-bg: #3a2f10; --bad: #eb6263;
+  --z-pass: rgba(10,172,35,0.22); --z-warn: rgba(251,179,21,0.26); --z-fail: rgba(220,60,61,0.26);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--ink);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 1180px; margin: 0 auto; padding: 28px 16px 48px; }
@@ -609,11 +943,34 @@ thead th:hover { color: var(--ink); }
 thead th[aria-sort="ascending"]::after { content: " ▲"; }
 thead th[aria-sort="descending"]::after { content: " ▼"; }
 td.lo { color: var(--bad); font-weight: 600; }
+td.thr { color: var(--ink-2); white-space: normal; min-width: 180px; max-width: 300px; text-align: left; font-size: 12px; }
 td.full { color: var(--good); }
 .note { color: var(--ink-2); font-size: 12px; margin-top: 8px; }
 dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 12.5px; }
 dl.meta dt { color: var(--ink-2); }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+.mini { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 14px 16px; }
+.mini .k { color: var(--ink-2); font-size: 12px; }
+.mini .v { font-size: 19px; font-weight: 650; }
+.mini .s { color: var(--ink-2); font-size: 11.5px; }
+.st { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; }
+.st .ic { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center;
+  font-size: 11px; font-weight: 800; color: #fff; }
+.st.PASS .ic { background: var(--st-good); }
+.st.WARN .ic { background: var(--st-warn); color: #0b0b0b; }
+.st.FAIL .ic { background: var(--st-crit); }
+.st.NA { color: var(--ink-2); font-weight: 500; }
+.qcsum { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 4px 0 12px; font-size: 13px; }
+.alert { background: var(--warn-bg); border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; }
+.zone-pass { fill: var(--z-pass); } .zone-warn { fill: var(--z-warn); } .zone-fail { fill: var(--z-fail); }
+.bullet { display: block; }
+.bullet .val { fill: var(--ink); }
+.bullet .med { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 2 2; }
+.zlegend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.zlegend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+.zlegend i.val { width: 3px; height: 14px; background: var(--ink); border-radius: 0; }
+.zlegend i.med { width: 0; height: 14px; border-left: 1.5px dashed var(--ink-2); border-radius: 0; }
+a { color: var(--series); }
 .btn { font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis);
   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 </style>
@@ -626,6 +983,36 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 </header>
 
 <section class="tiles" id="tiles"></section>
+
+<section class="card" id="qcCard" hidden>
+  <h2 id="qcTitle"></h2>
+  <p class="desc" id="qcDesc"></p>
+  <div id="qcAlerts"></div>
+  <div class="qcsum" id="qcSum"></div>
+  <div class="mini" id="qcCov" style="margin-bottom:14px"></div>
+  <div class="tablewrap"><table id="qcTable"></table></div>
+  <div class="zlegend" id="qcLegend">
+    <span><i class="zone-pass" style="background:var(--z-pass)"></i>PASS</span>
+    <span><i style="background:var(--z-warn)"></i>WARN</span>
+    <span><i style="background:var(--z-fail)"></i>FAIL</span>
+    <span><i class="val"></i>Dit sample</span>
+    <span><i class="med"></i>Mediaan van de soort</span>
+  </div>
+  <p class="note" id="qcNote"></p>
+</section>
+
+<div class="grid2">
+  <section class="card">
+    <h2>Referentie (BAM-header)</h2>
+    <p class="desc">De contigs waarop gemapt is. Is dat een assemblage van dit sample, dan zijn dit de assemblage-statistieken.</p>
+    <div class="mini" id="asmStats"></div>
+  </section>
+  <section class="card">
+    <h2>Reads</h2>
+    <p class="desc">Primaire reads die door de filters komen (geen supplementary alignments).</p>
+    <div class="mini" id="readStats"></div>
+  </section>
+</div>
 
 <div class="grid2">
   <section class="card">
@@ -1046,6 +1433,149 @@ if (D.region_summary) {
   ], D.regions, [5, 1]);
 }
 
+// ---- Referentie & reads ---------------------------------------------------------
+function miniStats(host, items) {
+  for (const [k, v, sub] of items) {
+    const d = document.createElement("div");
+    const a = document.createElement("div"); a.className = "k"; a.textContent = k;
+    const b = document.createElement("div"); b.className = "v"; b.textContent = v;
+    d.append(a, b);
+    if (sub) { const c = document.createElement("div"); c.className = "s"; c.textContent = sub; d.appendChild(c); }
+    host.appendChild(d);
+  }
+}
+const A = D.assembly, RS = D.reads;
+miniStats(document.getElementById("asmStats"), [
+  ["Genoomgrootte", bp(A.size), nf(A.size) + " bp"],
+  ["Contigs", nf(A.n_contigs)],
+  ["N50", bp(A.n50), `L50: ${nf(A.l50)} contig${A.l50 === 1 ? "" : "s"}`],
+  ["N90", bp(A.n90), `L90: ${nf(A.l90)} contig${A.l90 === 1 ? "" : "s"}`],
+  ["Langste contig", bp(A.longest)],
+  ["GC-gehalte", A.gc == null ? "–" : nf(A.gc, 2) + "%", A.gc == null ? "geef --reference op" : (A.gc_note ? "zie waarschuwing" : "")],
+]);
+miniStats(document.getElementById("readStats"), [
+  ["Reads", nf(RS.n)],
+  ["Basen in reads", bp(RS.bases)],
+  ["Gem. leeslengte", RS.mean == null ? "–" : nf(RS.mean, 1) + " bp"],
+  ["Leeslengte N50", nf(RS.n50) + " bp"],
+  ["Leeslengte N90", nf(RS.n90) + " bp"],
+  ["Langste read", nf(RS.max) + " bp", `kortste: ${nf(RS.min)} bp`],
+]);
+
+// ---- Vergelijking met qc.watch ----------------------------------------------------
+function fmtMetric(unit, v) {
+  if (v == null) return "–";
+  if (unit === "bp") return bp(v);
+  if (unit === "%") return nf(v, 2) + "%";
+  return nf(v);
+}
+function statusChip(st) {
+  const s = document.createElement("span");
+  if (!st) { s.className = "st NA"; s.textContent = "n.v.t."; return s; }
+  s.className = "st " + st;
+  const ic = document.createElement("span"); ic.className = "ic";
+  ic.textContent = st === "PASS" ? "✓" : st === "WARN" ? "!" : "✕";
+  ic.setAttribute("aria-hidden", "true");
+  s.append(ic, document.createTextNode(st));
+  return s;
+}
+function bullet(row) {
+  const W = 240, H = 26;
+  const vals = [row.fail_lo, row.warn_lo, row.warn_hi, row.fail_hi, row.value, row.median, row.min, row.max]
+    .filter(v => v != null && isFinite(v));
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.06 || Math.abs(hi) * 0.05 || 1;
+  lo = Math.max(0, lo - pad); hi = hi + pad;
+  const X = v => (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * W;
+  const svg = el("svg", {width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "bullet", role: "img",
+    "aria-label": `${row.label}: bereik van de soort`});
+  const zones = [
+    [lo, row.fail_lo, "fail"], [row.fail_lo, row.warn_lo, "warn"],
+    [row.warn_lo ?? row.fail_lo, row.warn_hi ?? row.fail_hi, "pass"],
+    [row.warn_hi, row.fail_hi, "warn"], [row.fail_hi, hi, "fail"],
+  ];
+  for (const [a, b, z] of zones) {
+    const a2 = a == null ? (z === "pass" ? lo : null) : a, b2 = b == null ? (z === "pass" ? hi : null) : b;
+    if (a2 == null || b2 == null || b2 <= a2) continue;
+    el("rect", {x: X(a2), y: 6, width: Math.max(0, X(b2) - X(a2)), height: 14, class: "zone-" + z}, svg);
+  }
+  if (row.median != null) el("line", {x1: X(row.median), x2: X(row.median), y1: 3, y2: 23, class: "med"}, svg);
+  if (row.value != null) el("rect", {x: X(row.value) - 1.5, y: 2, width: 3, height: 22, rx: 1, class: "val"}, svg);
+  return svg;
+}
+function thrText(row) {
+  const f = v => fmtMetric(row.unit, v), parts = [];
+  if (row.fail_lo != null) parts.push(`FAIL < ${f(row.fail_lo)}`);
+  if (row.warn_lo != null) parts.push(`WARN < ${f(row.warn_lo)}`);
+  if (row.warn_hi != null) parts.push(`WARN > ${f(row.warn_hi)}`);
+  if (row.fail_hi != null) parts.push(`FAIL > ${f(row.fail_hi)}`);
+  return parts.join(" · ") || "–";
+}
+if (D.qc || D.qc_error) {
+  const card = document.getElementById("qcCard"); card.hidden = false;
+  const alerts = document.getElementById("qcAlerts");
+  const addAlert = t => { const d = document.createElement("div"); d.className = "alert"; d.textContent = t; alerts.appendChild(d); };
+  if (!D.qc) {
+    document.getElementById("qcTitle").textContent = "Vergelijking met qc.watch";
+    addAlert(D.qc_error);
+    document.getElementById("qcLegend").hidden = true;
+    document.getElementById("qcTable").parentElement.hidden = true;
+  } else {
+    const Q = D.qc;
+    const title = document.getElementById("qcTitle");
+    title.textContent = "Vergelijking met qc.watch: ";
+    const em = document.createElement("em"); em.textContent = Q.species; title.appendChild(em);
+    const desc = document.getElementById("qcDesc");
+    desc.textContent = `Drempels uit ${Q.scheme}` + (Q.n_genomes ? `, gebaseerd op ${nf(Q.n_genomes)} genomen van deze soort. ` : ". ");
+    const a = document.createElement("a"); a.href = Q.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Bekijk op qc.watch";
+    desc.appendChild(a);
+    for (const w of Q.warnings || []) addAlert(w);
+    if (A.gc_note) addAlert(A.gc_note);
+    const sum = document.getElementById("qcSum");
+    for (const st of ["PASS", "WARN", "FAIL"]) {
+      const sp = statusChip(st); sp.appendChild(document.createTextNode(`: ${Q.counts[st]}`)); sum.appendChild(sp);
+    }
+    const C = Q.coverage;
+    if (C) {
+      miniStats(document.getElementById("qcCov"), [
+        ["Verwachte genoomgrootte", bp(C.expected_size), "mediaan van de soort"],
+        ["Referentie t.o.v. verwacht", nf(C.ref_vs_expected, 1) + "%", bp(A.size) + " referentie"],
+        ["Gedekt t.o.v. verwacht", nf(C.breadth_vs_expected, 1) + "%", bp(C.covered_bp) + " met ≥ 1×"],
+        ["Depth t.o.v. verwacht", nf(C.depth_vs_expected, 1) + "×", "uitgelijnde basen ÷ verwachte grootte"],
+      ]);
+    }
+    const table = document.getElementById("qcTable");
+    const thead = document.createElement("thead"), htr = document.createElement("tr");
+    for (const h of ["Meting", "Status", "Dit sample", "Mediaan soort", "Bereik", "Drempels"]) {
+      const th = document.createElement("th"); th.textContent = h; th.style.cursor = "default"; htr.appendChild(th);
+    }
+    thead.appendChild(htr);
+    const tbody = document.createElement("tbody");
+    for (const row of Q.rows) {
+      const tr = document.createElement("tr");
+      const cells = [row.label, null, row.value == null ? (row.note || "–") : fmtMetric(row.unit, row.value),
+                     fmtMetric(row.unit, row.median), null, thrText(row)];
+      cells.forEach((c, i) => {
+        const td = document.createElement("td");
+        if (i === 4) td.appendChild(bullet(row));
+        else if (i === 1) { td.appendChild(statusChip(row.status)); td.style.textAlign = "left"; }
+        else td.textContent = c;
+        if (i === 5) td.className = "thr";
+        tr.appendChild(td);
+      });
+      tr.addEventListener("pointermove", ev => showTip(ev, row.value == null ? "–" : fmtMetric(row.unit, row.value),
+        [row.label, `mediaan soort ${fmtMetric(row.unit, row.median)} (min ${fmtMetric(row.unit, row.min)}, max ${fmtMetric(row.unit, row.max)})`, thrText(row)]));
+      tr.addEventListener("pointerleave", hideTip);
+      tbody.appendChild(tr);
+    }
+    table.replaceChildren(thead, tbody);
+    document.getElementById("qcNote").textContent =
+      "Genoomgrootte, N50, aantal contigs en langste contig komen uit de contigs in de BAM-header. Die vergelijking is alleen zinvol " +
+      "als de reads gemapt zijn op een assemblage van dit sample (de-novo). Bij mapping op een externe referentie beoordeel je " +
+      "vooral de coverage t.o.v. het verwachte genoom.";
+  }
+}
+
 // ---- Meta ----------------------------------------------------------------------
 const meta = document.getElementById("meta");
 const metaRows = [
@@ -1056,7 +1586,9 @@ const metaRows = [
   ["Depth-definitie", "Aantal reads waarvan een aligned base (CIGAR M/=/X) de positie dekt; deleties en introns (D/N) tellen niet mee, zoals samtools depth."],
   ["Uniformiteit", "Percentage basen met depth ≥ 0,2 × de gemiddelde depth."],
   ["Maximale depth", `${nf(S.max)}× (histogram samengevoegd boven ${nf(M.max_depth)}×)`],
-  ["Rekentijd", `${nf(M.runtime_s, 1)} s · bam_depth_report.py v${M.version}`],
+  ...(D.qc ? [["qc.watch", `${D.qc.species} · ${D.qc.scheme} · ${D.qc.data_url || "lokale bestanden (--qc-dir)"}`]] : []),
+  ["N50 / N90", "Lengte waarbij de contigs (of reads) van die lengte en langer samen 50% / 90% van alle basen bevatten. L50/L90: het aantal contigs dat daarvoor nodig is."],
+  ["Rekentijd", `${nf(M.runtime_s, 1)} s · BAMalyze v${M.version}`],
 ];
 for (const [k, v] of metaRows) {
   const dt = document.createElement("dt"); dt.textContent = k;

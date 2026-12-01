@@ -10,6 +10,9 @@ Inhoud:
   chrM  16,6 kb ~2800x
   chrUn_empty   geen reads
 5% van de reads heeft een deletie, ~8% is als duplicaat gemarkeerd, ~10% heeft MAPQ 0.
+
+Daarnaast ecoli_like.bam + ecoli_like.fasta: een nagebootste E. coli-assemblage met
+long reads, om N50/N90 en de vergelijking met qc.watch te testen.
 """
 import os
 import random
@@ -69,3 +72,51 @@ with open(os.path.join(out_dir, "targets.bed"), "w") as fh:
     fh.write("chr2\t100000\t100500\tR2\n")
 
 print(f"Testdata geschreven naar {out_dir}: test.bam, test.bam.bai, targets.bed")
+
+# --------------------------------------------------------------------------- #
+# Tweede dataset: nagebootste E. coli-assemblage (~5,1 Mb, ~60 contigs, GC ~50,6%)
+# met long reads van variabele lengte (~25x). Bedoeld voor N50/N90 en de
+# vergelijking met qc.watch:  --species "Escherichia coli" --reference ecoli_like.fasta
+# --------------------------------------------------------------------------- #
+rng = random.Random(7)
+target, sizes = 5_100_000, []
+while sum(sizes) < target:
+    sizes.append(max(2_000, int(rng.expovariate(1 / 85_000))))
+sizes[-1] -= sum(sizes) - target
+sizes = [x for x in sizes if x > 1_000]
+sizes.sort(reverse=True)
+names = [f"contig_{i + 1}" for i in range(len(sizes))]
+
+fasta = os.path.join(out_dir, "ecoli_like.fasta")
+with open(fasta, "w") as fh:
+    for name, ln in zip(names, sizes):
+        seq = "".join(rng.choices("ACGT", weights=(24.7, 25.3, 25.3, 24.7), k=ln))
+        fh.write(f">{name}\n")
+        for i in range(0, ln, 80):
+            fh.write(seq[i:i + 80] + "\n")
+
+hdr2 = {"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": n, "LN": l} for n, l in zip(names, sizes)]}
+unsorted2 = os.path.join(out_dir, "unsorted2.bam")
+bam2 = os.path.join(out_dir, "ecoli_like.bam")
+with pysam.AlignmentFile(unsorted2, "wb", header=hdr2) as out:
+    i = 0
+    for tid, ln in enumerate(sizes):
+        produced = 0
+        while produced < 25 * ln:
+            rl = min(ln, max(200, int(rng.lognormvariate(8.6, 0.7))))  # mediaan ~5,4 kb
+            pos = rng.randint(0, ln - rl)
+            a = pysam.AlignedSegment()
+            a.query_name = f"lr{i}"
+            a.reference_id = tid
+            a.reference_start = pos
+            a.mapping_quality = 60
+            a.cigarstring = f"{rl}M"
+            a.query_sequence = "A" * rl
+            a.flag = 0x10 if rng.random() < 0.5 else 0
+            out.write(a)
+            produced += rl
+            i += 1
+pysam.sort("-o", bam2, unsorted2)
+pysam.index(bam2)
+os.remove(unsorted2)
+print(f"Testdata geschreven naar {out_dir}: ecoli_like.bam, ecoli_like.bam.bai, ecoli_like.fasta")
