@@ -1,2 +1,5 @@
 /Ecoli.bam
 /Ecoli.bai
+
+__pycache__/
+*.pyc
